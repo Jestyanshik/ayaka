@@ -1,11 +1,8 @@
 import { Client, IntentsBitField } from 'discord.js';
-import CodeParser from '../old/code_parser.js';
 import { EmbedFromCodes } from './embedcreater.js';
 import * as CONSTS from './consts.js';
 import {parse} from './code_parser.js'
-import {execFile} from 'child_process'
-import { exit, exitCode } from 'process';
-import { error } from 'console';
+import {execFile} from 'node:child_process'
 
 export class DiscordBot {
     /** @param {string} token - bot token */
