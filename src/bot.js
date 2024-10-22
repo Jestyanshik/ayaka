@@ -1,8 +1,9 @@
 import { Client, IntentsBitField } from 'discord.js';
+import CodeParser from '../old/code_parser.js';
 import { EmbedFromCodes } from './embedcreater.js';
 import * as CONSTS from './consts.js';
 import {parse} from './code_parser.js'
-import {execFile} from 'node:child_process'
+import {execFile} from 'child_process'
 
 export class DiscordBot {
     /** @param {string} token - bot token */
@@ -130,7 +131,17 @@ export class DiscordBot {
                 const Codes = CodesToURL(zzzcode.value, game);
                 reply.push(Codes)
             }
-            interaction.reply({ content: reply.toLocaleString().replaceAll(',', '\n'), ephemeral: true })
+            const content = reply.toLocaleString().replaceAll(',', '\n')
+            console.log(content.length)
+            if(content.length > 1999){
+                interaction.reply({ content: 'Large Text Size', ephemeral: true })
+                return
+            }
+            if((gicode == null) && (hsrcode == null) && (zzzcode == null)) {
+                interaction.reply({ content: 'Choose an option', ephemeral: true })
+                return
+            }
+            interaction.reply({ content: content, ephemeral: true })
             
             
     //             const result = await EmbedFromCodes(Codes, CONSTS.Games.Genshin_Impact)
