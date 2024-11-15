@@ -3,3 +3,4 @@
 deno.lock
 code.txt
 start.bat
+*.txt

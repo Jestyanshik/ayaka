@@ -1,9 +1,8 @@
 import { Client, IntentsBitField } from 'discord.js';
-import CodeParser from '../old/code_parser.js';
 import { EmbedFromCodes } from './embedcreater.js';
 import * as CONSTS from './consts.js';
-import {parse} from './code_parser.js'
-import {execFile} from 'child_process'
+import {parseGI, parseHSR, parseZZZ} from './code_parser.js'
+import {execFile} from 'node:child_process'
 
 export class DiscordBot {
     /** @param {string} token - bot token */
@@ -23,26 +22,49 @@ export class DiscordBot {
         });
         this.client.on('interactionCreate', this.HandleInteractions);
 
-        this.parser = new CodeParser();
-        this.parser.Bot = this;
-        this.parser.OnParse = this.HandleParsedCodes;
         setInterval(async () => {
             execFile('py', ['src/code_parser.py'], (error, stdout, stderr) => {
-              })              
-            let codepost = await parse()
-            let codes = []
-            for (let code of codepost){
-                codes.push(new CONSTS.PromoCodeInfo(code, ''))
+              })            
+            let codepostGI = await parseGI()
+            let codesGI = []
+            for (let code of codepostGI){
+                codesGI.push(new CONSTS.PromoCodeInfo(code, ''))
             }
-            if(codepost.length > 0){
-                let embed = await EmbedFromCodes(codes, CONSTS.Games.Genshin_Impact)
+            if(codepostGI.length > 0){
+                let embed = await EmbedFromCodes(codesGI, CONSTS.Games.Genshin_Impact)
                 console.log(embed)
                 const channel = this.client.channels.cache.get('1085265161117519933');
                 console.log(embed)
                 channel.send({embeds: [embed]});
-            }     
+            }
+
+            let codepostHSR = await parseHSR()
+            let codesHSR = []
+            for (let code of codepostHSR){
+                codesHSR.push(new CONSTS.PromoCodeInfo(code, ''))
+            }
+            if(codepostHSR.length > 0){
+                let embed = await EmbedFromCodes(codesHSR, CONSTS.Games.HSR)
+                console.log(embed)
+                const channel = this.client.channels.cache.get('1103716492954046574');
+                console.log(embed)
+                channel.send({embeds: [embed]});
+            }      
+
+            let codepostZZZ = await parseZZZ()
+            let codesZZZ = []
+            for (let code of codepostZZZ){
+                codesZZZ.push(new CONSTS.PromoCodeInfo(code, ''))
+            }
+            if(codepostZZZ.length > 0){
+                let embed = await EmbedFromCodes(codesZZZ, CONSTS.Games.ZZZ)
+                console.log(embed)
+                const channel = this.client.channels.cache.get('1257736804904337448');
+                console.log(embed)
+                channel.send({embeds: [embed]});
+            }      
         }, 60*60*1000);
-        //this.parser.Run(5000);
+        //this.parser.Run(5000); 
     }
     async HandleInteractions(interaction) {
         if (!interaction.isChatInputCommand()) return;

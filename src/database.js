@@ -40,8 +40,54 @@ Genshin_Impact_Codes.init({
   }
 },  { sequelize, createdAt: false, updatedAt: false, });
 
+class Honkai_Star_Rail_Codes extends Model {}
 
-export async function ImportCode(data){
+Honkai_Star_Rail_Codes.init({
+  ID: {
+    type: DataTypes.INTEGER,
+    primaryKey: true,
+    autoIncrement: true,
+    allowNull: false,
+  },
+  Code: {
+    type: DataTypes.STRING,
+      allowNull: true,
+      primaryKey: false,
+      autoIncrement: false,
+  },
+  Description: {
+    type: DataTypes.STRING,
+    allowNull: true,
+    primaryKey: false,
+    autoIncrement: false,
+  }
+},  { sequelize, createdAt: false, updatedAt: false, });
+
+class Zenless_Zone_Zero_Codes extends Model {}
+
+Zenless_Zone_Zero_Codes.init({
+  ID: {
+    type: DataTypes.INTEGER,
+    primaryKey: true,
+    autoIncrement: true,
+    allowNull: false,
+  },
+  Code: {
+    type: DataTypes.STRING,
+      allowNull: true,
+      primaryKey: false,
+      autoIncrement: false,
+  },
+  Description: {
+    type: DataTypes.STRING,
+    allowNull: true,
+    primaryKey: false,
+    autoIncrement: false,
+  }
+},  { sequelize, createdAt: false, updatedAt: false, });
+
+
+export async function ImportCodeGI(data){
   const codes = await Genshin_Impact_Codes.findAll({
       raw: true,
       attributes: ["Code"],
@@ -68,8 +114,64 @@ export async function ImportCode(data){
     }
     return codepost
   }
+  
+export async function ImportCodeHSR(data){
+  const codes = await Honkai_Star_Rail_Codes.findAll({
+    raw: true,
+    attributes: ["Code"],
+  })
+  let codepost = []
+  for(let parsecode of data.split('\n')){
+    let found = false
+    let filecode = parsecode.split('+')[0]
+    let description = parsecode.split('+')[1]
+    for (let code of codes){
+      if(filecode === code.Code){
+        found = true
+        break
+      }
+    }
+    if (!found){
+      if(filecode !== ''){
+        if(codepost.length < EMBED_LIMIT ){
+          await Honkai_Star_Rail_Codes.create({Code: filecode, Description: description})
+          codepost.push(filecode)
+        }
+      }
+    }
+  }
+  return codepost
+}
 
-// Genshin_Impact_Codes.sync({force: true})
+export async function ImportCodeZZZ(data){
+  const codes = await Zenless_Zone_Zero_Codes.findAll({
+    raw: true,
+    attributes: ["Code"],
+  })
+  let codepost = []
+  for(let parsecode of data.split('\n')){
+    let found = false
+    let filecode = parsecode.split('+')[0]
+    let description = parsecode.split('+')[1]
+    for (let code of codes){
+      if(filecode === code.Code){
+        found = true
+        break
+      }
+    }
+    if (!found){
+      if(filecode !== ''){
+        if(codepost.length < EMBED_LIMIT ){
+          await Zenless_Zone_Zero_Codes.create({Code: filecode, Description: description})
+          codepost.push(filecode)
+        }
+      }
+    }
+  }
+  return codepost
+}
+
+// Zenless_Zone_Zero_Codes.sync({force: true})
 
 
   // const gameadd = new gachaDB({Game: 'Genshin Impact'})
