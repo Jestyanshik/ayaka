@@ -23,6 +23,10 @@ const commands = [
       },
     ],
   },
+  {
+    name: 'subscribe',
+    description: 'Подписаться/отписаться от рассылки промо-кодов',
+  }, 
   
   {
     name: 'urlconvert',
