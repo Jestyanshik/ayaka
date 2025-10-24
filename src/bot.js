@@ -1,10 +1,13 @@
-import { Client, IntentsBitField } from 'discord.js';
+import { Client, IntentsBitField, MessageFlags } from 'discord.js';
 import { EmbedFromCodes } from './embedcreater.js';
 import * as CONSTS from './consts.js';
 import {parseGI, parseHSR, parseZZZ} from './code_parser.js'
 import {execFile} from 'node:child_process'
 import { appendFileSync, readFileSync, writeFileSync, existsSync } from 'fs';
-
+import {ImportCodeGI, ImportCodeHSR, ImportCodeZZZ} from './database.js'
+import{ EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ThumbnailBuilder, ContainerBuilder, AttachmentBuilder, FileBuilder, TextDisplayBuilder, SectionBuilder, MediaGalleryBuilder} from 'discord.js';
+import "dotenv/config";
+import { startRedditPoster } from "./redditParser.js";
 
 
 const logToFile = (message, level = 'INFO') => {
@@ -38,14 +41,13 @@ export class DiscordBot {
                 logToFile(`Channel fetch error: ${error.message}`, 'ERROR');
             }
         });
-
+        startRedditPoster(this.client);
         this.client.on('interactionCreate', this.HandleInteractions);
-
+        
         setInterval(async () => {
             try {
                 logToFile('Starting code check...');
                 
-                // Проверка существования Python скрипта
                 if (!existsSync('src/code_parser.pyw')) {
                     logToFile('Python script not found at: src/code_parser.pyw', 'ERROR');
                     return;
@@ -59,7 +61,6 @@ export class DiscordBot {
                     }
                 });
         
-                // Обработка подписчиков
                 let subscribers = [];
                 try {
                     subscribers = readFileSync('subscribers.txt', 'utf8')
@@ -75,7 +76,6 @@ export class DiscordBot {
                     }
                 }
         
-                // Функция отправки сообщений
                 const sendMessage = async (channelOrUser, content) => {
                     try {
                         await channelOrUser.send(content);
@@ -87,26 +87,29 @@ export class DiscordBot {
                 };
         
         
-                // Обработка кодов игры
                 const processGameCodes = async (parseFunc, gameType, channelId) => {
                     try {
                         const codepost = await parseFunc();
                         if (codepost.length === 0) return;
         
                         const codes = codepost.map(code => new CONSTS.PromoCodeInfo(code, ''));
-                        const embed = await EmbedFromCodes(codes, gameType);
+                        const messageData = await EmbedFromCodes(codes, gameType);
                         
-                        // Отправка в канал
                         const channel = this.client.channels.cache.get(channelId);
                         if (channel) {
-                            await sendMessage(channel, { embeds: [embed] });
+                            await sendMessage(channel, {
+                                flags: MessageFlags.IsComponentsV2,
+                                ...messageData
+                            });
                         }
         
-                        // Отправка подписчикам с задержкой
                         for (const userId of subscribers) {
                             try {
                                 const user = await this.client.users.fetch(userId);
-                                await sendMessage(user, { embeds: [embed] });
+                                await sendMessage(user, {
+                                    flags: MessageFlags.IsComponentsV2,
+                                    ...messageData
+                                });
                                 await new Promise(resolve => setTimeout(resolve, 1000));
                             } catch (error) {
                                 logToFile(`Failed to send to user ${userId}: ${error.message}`, 'ERROR');
@@ -116,19 +119,26 @@ export class DiscordBot {
                         logToFile(`Game codes processing error (${gameType}): ${error.message}`, 'ERROR');
                     }
                 };
-        
-                // Параллельная обработка всех игр
                 await Promise.all([
                     processGameCodes(parseGI, CONSTS.Games.Genshin_Impact, '1085265161117519933'),
                     processGameCodes(parseHSR, CONSTS.Games.HSR, '1103716492954046574'),
                     processGameCodes(parseZZZ, CONSTS.Games.ZZZ, '1257736804904337448')
                 ]);
-        
             } catch (error) {
                 logToFile(`Critical interval error: ${error.message}`, 'ERROR');
             }
         }, 1000000);
+        // setInterval(async () => {
+        //     try {
+        //       console.log("Проверка новых постов на Reddit...");
+        //       await sendRedditPosts();
+        //     } catch (err) {
+        //       console.error("Ошибка в Reddit interval:", err.message);
+        //     }
+        //   }, 5 * 60 * 1000); // каждые 5 минут
     }
+        
+        /// 
     async HandleInteractions(interaction) {
         if (!interaction.isChatInputCommand()) return;
         
@@ -185,6 +195,7 @@ export class DiscordBot {
                 await interaction.reply({content: 'You are not allowed to use this command', ephemeral: true})
                 return
             }
+            
             logToFile(`Processing code command from ${interaction.user.tag}`);
             const gicode = interaction.options.get('genshin-impact');
             const hsrcode = interaction.options.get('honkai-star-rail');
@@ -203,17 +214,22 @@ export class DiscordBot {
             };
         
             const reply_embeds = [];
+            const reply_components = [];
             
-            // Обработка кодов (ваш исходный код)
-            if(gicode != null && gicode.value.length < 200) {
+            if(gicode != null && gicode.value.length < 200) {  
                 const Codes = CodesFromString(gicode.value);
+                let todb = JSON.stringify(gicode.value.replaceAll(' ', '\n'))
+                ImportCodeGI(JSON.parse(todb))
                 if(Codes != ''){
                     const result = await EmbedFromCodes(Codes, CONSTS.Games.Genshin_Impact);
-                    reply_embeds.push(result);
+                    console.log(result, 'asdasdasdas')
+                    reply_embeds.push(result)
                 }
             }
             if(hsrcode != null && hsrcode.value.length < 200) {
                 const Codes = CodesFromString(hsrcode.value);
+                let todb = JSON.stringify(hsrcode.value.replaceAll(' ', '\n'))
+                ImportCodeHSR(JSON.parse(todb))
                 if(Codes != ''){
                     const result = await EmbedFromCodes(Codes, CONSTS.Games.HSR);
                     reply_embeds.push(result);
@@ -221,6 +237,8 @@ export class DiscordBot {
             }
             if(zzzcode != null && zzzcode.value.length < 200) {
                 const Codes = CodesFromString(zzzcode.value);
+                let todb = JSON.stringify(zzzcode.value.replaceAll(' ', '\n'))
+                ImportCodeZZZ(JSON.parse(todb))
                 if(Codes != ''){
                     const result = await EmbedFromCodes(Codes, CONSTS.Games.ZZZ);
                     reply_embeds.push(result);
@@ -233,27 +251,26 @@ export class DiscordBot {
             }
         
             if(reply_embeds.length > 0){
-                // Отправка в чат
-                await interaction.reply({embeds: reply_embeds});
+                // await interaction.reply({embeds: reply_embeds});
+                    await interaction.reply({
+                        flags: MessageFlags.IsComponentsV2,
+                        components: reply_embeds.flatMap(r => r.components ?? []),
+                    })
                 
-                // Отправка подписчикам (исправленная версия)
                 try {
-                    // Получаем клиента из interaction
                     const client = interaction.client;
                     
-                    // Читаем список подписчиков
                     const subscribers = readFileSync('subscribers.txt', 'utf8')
                         .split('\n')
                         .filter(id => id.trim());
                     
-                    // Отправляем каждому подписчику
                     for (const userId of subscribers) {
                         try {
                             const user = await client.users.fetch(userId);
                             await user.send({ 
-                                embeds: reply_embeds 
+                                flags: MessageFlags.IsComponentsV2,
+                                components: reply_embeds.flatMap(r => r.components ?? []),
                             });
-                            // Задержка 500мс между сообщениями
                             await new Promise(resolve => setTimeout(resolve, 500));
                         } catch (error) {
                             console.error(`Ошибка отправки пользователю ${userId}:`, error.message);
@@ -313,24 +330,6 @@ export class DiscordBot {
             }
             interaction.reply({ content: content, ephemeral: true })
             
-            
-    //             const result = await EmbedFromCodes(Codes, CONSTS.Games.Genshin_Impact)
-    //             reply_embeds.push(result);
-    //         }
-    //         if(hsrcode != null) {
-    //             const Codes = CodesFromString(hsrcode.value);
-    //             const result = await EmbedFromCodes(Codes, CONSTS.Games.HSR)
-    //             reply_embeds.push(result)
-    //         }
-    //         if(zzzcode != null) {
-    //             const Codes = CodesFromString(zzzcode.value);
-    //             const result = await EmbedFromCodes(Codes, CONSTS.Games.ZZZ)
-    //             reply_embeds.push(result)
-    //         }
-    //         if((gicode == null) && (hsrcode == null) && (zzzcode == null)) {
-    //             interaction.reply({ content: 'Choose an option', ephemeral: true })
-    //             return
-    //         }
 
     }
         
