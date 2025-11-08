@@ -43,7 +43,7 @@ export class DiscordBot {
         });
         startRedditPoster(this.client);
         this.client.on('interactionCreate', this.HandleInteractions);
-        
+
         setInterval(async () => {
             try {
                 logToFile('Starting code check...');

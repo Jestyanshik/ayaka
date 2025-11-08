@@ -86,6 +86,11 @@ Zenless_Zone_Zero_Codes.init({
   }
 },  { sequelize, createdAt: false, updatedAt: false, });
 
+export {
+  Genshin_Impact_Codes,
+  Honkai_Star_Rail_Codes,
+  Zenless_Zone_Zero_Codes,
+};
 
 export async function ImportCodeGI(data){
   const codes = await Genshin_Impact_Codes.findAll({
