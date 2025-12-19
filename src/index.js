@@ -1,9 +1,7 @@
 import 'dotenv/config';
 import { DiscordBot } from './bot.js';
 import { exec } from 'child_process';
-
-// import { hideConsole, showConsole } from 'node-hide-console-window';
-
+import express from 'express'; // добавляем Express
 
 // Установка заголовка процесса
 process.title = `🤖 ${process.env.BOT_NAME || 'Discord Bot'} | PID: ${process.pid}`;
@@ -25,24 +23,26 @@ console.log(`
 // Инициализация бота
 try {
   const bot = new DiscordBot(process.env.DISCORD_TOKEN);
-  
-  // if (process.env.DEBUG_MODE === 'true') {
-  //   showConsole();
-  //   console.warn('Режим отладки: консоль видима');
-  // } else {
-  //   hideConsole();
-  // }
 
   process.on('exit', () => {
     console.log('Бот корректно завершил работу');
   });
-  
+
 } catch (error) {
-  showConsole();
   console.error('Фатальная ошибка при запуске:', error);
   process.exit(1);
 }
 
-// const parser = new CodeParser();
-// // parser.Run(5000);
+// ========================
+// Мини-веб-сервер для Render
+// ========================
+const app = express();
+const PORT = process.env.PORT || 3000;
 
+app.get('/', (req, res) => {
+  res.send('AYAKA BOT'); // текст на главной странице
+});
+
+app.listen(PORT, () => {
+  console.log(`🌐 Web-сервер запущен на порту ${PORT}`);
+});
