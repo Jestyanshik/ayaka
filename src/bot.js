@@ -8,7 +8,19 @@ import {ImportCodeGI, ImportCodeHSR, ImportCodeZZZ} from './database.js'
 import{ EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ThumbnailBuilder, ContainerBuilder, AttachmentBuilder, FileBuilder, TextDisplayBuilder, SectionBuilder, MediaGalleryBuilder} from 'discord.js';
 import "dotenv/config";
 import { startRedditPoster } from "./redditParser.js";
+import path from 'path';
+import fs from 'fs';
+import { spawn } from 'child_process';
+import { fileURLToPath } from 'url';
+import { dirname } from 'path';
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
+const pythonPath = path.join(__dirname, 'venv', 'Scripts', 'python.exe');
+
+
+const COOLDOWN_MS = 20_000;
+let lastUsed = 0;
 
 const logToFile = (message, level = 'INFO') => {
     const logEntry = `[${new Date().toISOString()}] [${level}] ${message}\n`;
@@ -249,7 +261,7 @@ export class DiscordBot {
                 await interaction.reply({ content: 'Choose an option', ephemeral: true });
                 return;
             }
-        
+
             if(reply_embeds.length > 0){
                 // await interaction.reply({embeds: reply_embeds});
                     await interaction.reply({
@@ -286,7 +298,72 @@ export class DiscordBot {
             }
             logToFile(`Codes processed: Genshin ${gicode?.value?.length || 0}, HSR ${hsrcode?.value?.length || 0}, ZZZ ${zzzcode?.value?.length || 0}`);
         }
+
+        if (interaction.commandName === 'qwen3tts') {
+            try {
+                const now = Date.now();
+                if (now - lastUsed < COOLDOWN_MS) {
+                    const remaining = Math.ceil((COOLDOWN_MS - (now - lastUsed)) / 1000);
+                    await interaction.reply({
+                        content: `⏳ Команда занята. Попробуйте через ${remaining} секунд.`,
+                        ephemeral: true,
+                    });
+                    return;
+                }
+                lastUsed = now;
         
+                await interaction.deferReply({ ephemeral: false });
+        
+                const languageInput = interaction.options.getString('language'); // Например "English / 英语"
+                const voice = interaction.options.getString('voice');
+                const text = interaction.options.getString('text');
+        
+                // Маппинг языка на точное значение, которое ожидает TTS
+                const LANG_MAP = {
+                    "Russian / 俄语": "Russian / 俄语",
+                    "English / 英语": "English / 英文",
+                    "French / 法语": "French / 法语"
+                };
+        
+                const ttsLanguage = LANG_MAP[languageInput];
+                if (!ttsLanguage) {
+                    await interaction.editReply(`❌ Язык '${languageInput}' не поддерживается.`);
+                    return;
+                }
+        
+                // Создаём временные файлы
+                const tmpTextFile = path.join(__dirname, `tts_text_${Date.now()}.txt`);
+                const tmpAudioFile = path.join(__dirname, `tts_${Date.now()}.wav`);
+                fs.writeFileSync(tmpTextFile, text, 'utf8');
+        
+                const pyScriptPath = path.join(__dirname, 'tts-ai.py');
+        
+                const pyProcess = spawn('python3', [pyScriptPath, ttsLanguage, voice, tmpTextFile, tmpAudioFile]);
+        
+                pyProcess.stdout.on('data', (data) => console.log(`[PYTHON STDOUT] ${data.toString().trim()}`));
+                pyProcess.stderr.on('data', (data) => console.error(`[PYTHON STDERR] ${data.toString().trim()}`));
+        
+                pyProcess.on('close', async (code) => {
+                    try {
+                        fs.unlinkSync(tmpTextFile);
+        
+                        if (code === 0 && fs.existsSync(tmpAudioFile)) {
+                            await interaction.editReply({ files: [new AttachmentBuilder(tmpAudioFile)] });
+                            fs.unlinkSync(tmpAudioFile);
+                        } else {
+                            await interaction.editReply('❌ Не удалось сгенерировать аудио.');
+                        }
+                    } catch (err) {
+                        console.error(err);
+                        if (!interaction.replied) await interaction.editReply('❌ Произошла непредвиденная ошибка.');
+                    }
+                });
+            } catch (err) {
+                console.error(err);
+                if (!interaction.replied) await interaction.editReply('❌ Произошла непредвиденная ошибка.');
+            }
+            };
+
         if (interaction.commandName === 'urlconvert') {
             logToFile(`Processing urlconvert from ${interaction.user.tag}`);
             const gicode = interaction.options.get('genshin-impact');

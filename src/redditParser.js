@@ -4,11 +4,14 @@ import { existsSync, mkdirSync, readFileSync } from "fs";
 import { writeFile, readdir, unlink } from "fs/promises";
 import path from "path";
 
+// 📂 Папка для медиа
 const mediaFolder = "E:\\user\\videos\\RedditMediaBot";
 if (!existsSync(mediaFolder)) mkdirSync(mediaFolder, { recursive: true });
 
+// 📄 Файл с последними постами
 const LAST_POSTS_FILE = "C:\\Users\\gotya\\AppData\\Local\\last_posts.json";
 
+// 📦 Загрузка сохранённых постов
 function loadLastPosts() {
   if (!existsSync(LAST_POSTS_FILE)) return {};
   try {
@@ -19,6 +22,7 @@ function loadLastPosts() {
   }
 }
 
+// 💾 Сохранение JSON
 async function saveLastPosts(lastPosts) {
   try {
     await writeFile(LAST_POSTS_FILE, JSON.stringify(lastPosts, null, 2), "utf8");
@@ -27,6 +31,7 @@ async function saveLastPosts(lastPosts) {
   }
 }
 
+// 🔽 Скачивание файла
 function downloadFile(url, filePath) {
   return new Promise((resolve, reject) => {
     get(url, (res) => {
@@ -40,6 +45,7 @@ function downloadFile(url, filePath) {
   });
 }
 
+// 🧹 Очистка папки медиа
 async function clearMediaFolder() {
   try {
     const files = await readdir(mediaFolder);
@@ -51,30 +57,34 @@ async function clearMediaFolder() {
   }
 }
 
+// 🔗 Экранирование ссылок кроме YouTube и vxreddit
 function escapeLinks(text) {
   return text.replace(/(https?:\/\/[^\s]+)/g, (url) => {
     if (/https?:\/\/(www\.)?(youtube\.com|youtu\.be)\//i.test(url)) return url;
-    if (/https?:\/\/(www\.)?vxreddit\.com\//i.test(url)) return url;
-    if (/https?:\/\/(www\.)?reddit\.com\//i.test(url)) return url;
+    if (/https?:\/\/www\.vxreddit\.com\//i.test(url)) return url;
     return `<${url}>`;
   });
 }
 
-function isYouTubeLink(url) {
-  return /https?:\/\/(www\.)?(youtube\.com|youtu\.be)\//i.test(url);
+// 🔒 Безопасное экранирование URL для Markdown
+function sanitizeUrlForMarkdown(url) {
+  if (!url) return url;
+  try { url = decodeURI(url); } catch {}
+  return url
+    .replace(/ /g, "%20")
+    .replace(/\(/g, "%28")
+    .replace(/\)/g, "%29")
+    .replace(/_/g, "%5F")
+    .replace(/\*/g, "%2A")
+    .replace(/~/g, "%7E")
+    .replace(/</g, "%3C")
+    .replace(/>/g, "%3E");
 }
 
-// 🧹 Очистка эмодзи из flair
-function cleanFlair(flairText) {
-  if (!flairText) return "";
-  // убираем Discord-style emoji (:emoji:) и Unicode emoji
-  return flairText
-    .replace(/:[^:\s]+:\s*/g, "")  // удаляет :emoji_name:
-    .replace(
-      /([\u231A-\uD83E\uDDFF\uD83C\uDF00-\uDFFF\uD83D\uDC00-\uDE4F\uD83D\uDE80-\uDEFF]+)/g,
-      ""
-    )
-    .trim();
+// 🏷️ Очистка тегов от эмодзи и лишних символов
+function cleanTag(tag) {
+  if (!tag) return null;
+  return tag.replace(/:[^:\s]+:/g, "").trim();
 }
 
 export function startRedditPoster(client) {
@@ -105,10 +115,11 @@ export function startRedditPoster(client) {
         let posts = [];
         try {
           posts = await reddit.getSubreddit(subreddit).getNew({ limit: 10 });
+          console.log(`[${subreddit}] Загружено ${posts.length} постов`);
         } catch (err) {
           console.error(`[${subreddit}] Ошибка Reddit API:`, err.message);
         }
-        if (!posts || posts.length === 0) return;
+        if (!posts.length) return;
 
         const newPosts = [];
         for (const post of posts.reverse()) {
@@ -120,6 +131,8 @@ export function startRedditPoster(client) {
           }
         }
 
+        console.log(`[${subreddit}] Новых постов к отправке: ${newPosts.length}`);
+
         const channel = await client.channels.fetch(channelId).catch(err => {
           console.error(`[${subreddit}] Не удалось получить канал:`, err.message);
         });
@@ -127,33 +140,38 @@ export function startRedditPoster(client) {
 
         for (const post of newPosts) {
           const isSpoiler = post.spoiler === true;
-          let content = `📰 **${isSpoiler ? `||${post.title}||` : post.title}**\n`;
+          const tag = cleanTag(post.link_flair_text);
 
-          // 🏷️ Flair (без эмодзи)
-          if (post.link_flair_text) {
-            const clean = cleanFlair(post.link_flair_text);
-            if (clean) {
-              const flair = isSpoiler ? `||${clean}||` : clean;
-              content += `🏷️ Тег: ${flair}\n`;
-            }
-          }
+          let content = `📰 ${isSpoiler ? `||${post.title}||` : post.title}\n`;
 
-          // 📜 Текст поста
           if (post.selftext && post.selftext.trim().length > 0) {
-            let text = escapeLinks(post.selftext.trim());
+            let text = escapeLinks(post.selftext);
             if (isSpoiler) text = `||${text}||`;
             if (text.length > 1800) text = text.slice(0, 1800) + "...";
             content += `${text}\n`;
           }
 
-          // 🎥 YouTube
-          if (post.media && post.media.oembed?.provider_name === "YouTube") {
-            content += `🎥 YouTube: ${post.url}\n`;
-          } else if (isYouTubeLink(post.url)) {
-            content += `🎥 YouTube: ${post.url}\n`;
+          // 🏷️ Добавляем тег
+          if (tag) content += `🏷️ Тег: ${tag}\n`;
+
+          // 👤 Автор и ссылки
+          const redditUrl = sanitizeUrlForMarkdown(`https://reddit.com${post.permalink}`);
+          const vxUrl = sanitizeUrlForMarkdown(`https://www.vxreddit.com${post.permalink}`);
+
+          content += `👤 Автор: ${post.author?.name ?? "неизвестен"}\n`;
+          content += `🔗 Пост: <${redditUrl}>\n`;
+
+          if (post.is_video)
+            content += `🎬 Видео: [Click](${vxUrl})\n`;
+
+          // YouTube-превью
+          if (post.url && /https?:\/\/(www\.)?(youtube\.com|youtu\.be)\//i.test(post.url)) {
+            const ytUrl = sanitizeUrlForMarkdown(post.url);
+            content += `🎥 YouTube: ${ytUrl}\n`;
           }
 
-          // 📸 Медиа
+          content += `——————————————`;
+
           const files = [];
           try {
             if (post.is_gallery && post.gallery_data && post.media_metadata) {
@@ -185,25 +203,15 @@ export function startRedditPoster(client) {
             console.error(`[${subreddit}] Ошибка загрузки медиа: ${err.message}`);
           }
 
-          // 👤 Автор и ссылки
-          content += `👤 Автор: ${post.author?.name ?? "неизвестен"}\n`;
-          content += `🔗 Пост: <https://reddit.com${post.permalink}>\n`;
-
-          if (post.is_video) {
-            content += `🎬 Видео (vxreddit): https://www.vxreddit.com${post.permalink}\n`;
-          }
-
-          content += `——————————————`;
-
           try {
             await channel.send({ content, files });
             console.log(`[${subreddit}] ✅ Отправлен пост: ${post.title}`);
           } catch (err) {
-            console.error(`[${subreddit}] ❌ Ошибка отправки поста: ${err.message}`);
+            console.error(`[${subreddit}] Ошибка отправки поста: ${err.message}`);
           }
 
           await clearMediaFolder();
-          await new Promise(res => setTimeout(res, 10000));
+          await new Promise(res => setTimeout(res, 10000)); // задержка 10 сек
         }
       }
 
