@@ -20,7 +20,7 @@
     "replace-in-file": "^7.0.2",
     "sequelize": "^6.33.0",
     "snoowrap": "^1.23.0"
-  }
+  },
   "optionalDependencies": {
     "node-hide-console-window": "2.2.0"
   }
