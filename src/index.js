@@ -1,7 +1,9 @@
 import 'dotenv/config';
 import { DiscordBot } from './bot.js';
-import { hideConsole, showConsole } from 'node-hide-console-window';
 import { exec } from 'child_process';
+
+// import { hideConsole, showConsole } from 'node-hide-console-window';
+
 
 // Установка заголовка процесса
 process.title = `🤖 ${process.env.BOT_NAME || 'Discord Bot'} | PID: ${process.pid}`;
@@ -24,12 +26,12 @@ console.log(`
 try {
   const bot = new DiscordBot(process.env.DISCORD_TOKEN);
   
-  if (process.env.DEBUG_MODE === 'true') {
-    showConsole();
-    console.warn('Режим отладки: консоль видима');
-  } else {
-    hideConsole();
-  }
+  // if (process.env.DEBUG_MODE === 'true') {
+  //   showConsole();
+  //   console.warn('Режим отладки: консоль видима');
+  // } else {
+  //   hideConsole();
+  // }
 
   process.on('exit', () => {
     console.log('Бот корректно завершил работу');
