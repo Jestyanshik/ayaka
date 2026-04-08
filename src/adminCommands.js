@@ -18,7 +18,6 @@ function formatStatusLine(label, count) {
 }
 
 async function handleSummonCommand(message, args, client) {
-  const summonCommand = args[0].toLowerCase();
   const channelId = args[1];
   const gameArg = (args[2] || 'genshin').toLowerCase();
   const countArg = Number.parseInt(args[3] || '1', 10);
@@ -45,25 +44,18 @@ async function handleSummonCommand(message, args, client) {
     return;
   }
 
-  const variantMap = {
-    '!summon': 'default',
-    '!summon1': 'legacy',
-    '!summon2': 'stacked',
-    '!summon3': 'showcase',
-  };
-
-  const variant = variantMap[summonCommand] || 'default';
   const base = getAllGameDefinitions().find((definition) => definition.game === game)?.placeholder;
+  const previewSuffix = 'Preview Bundle includes bonus currency, upgrade materials, enhancement items, character resources, and a few extra limited-time rewards for layout testing';
   const placeholders = Array.from({ length: countArg }, (_, index) => {
     return new CONSTS.PromoCodeInfo(
       `${base.Code}${index + 1}`,
-      `${base.Description}${countArg > 1 ? `, Preview Bundle ${index + 1}` : ''}`,
+      `${base.Description}, ${previewSuffix}${countArg > 1 ? `, Preview Bundle ${index + 1}` : ''}`,
     );
   });
 
-  const messageData = await EmbedFromCodes(placeholders, game, variant);
+  const messageData = await EmbedFromCodes(placeholders, game, 'default');
   await sendComponentMessage(targetChannel, messageData);
-  await message.reply(`Preview card sent to <#${channelId}> with ${countArg} placeholder code(s) using variant \`${variant}\`.`);
+  await message.reply(`Preview card sent to <#${channelId}> with ${countArg} placeholder code(s).`);
 }
 
 async function handlePostPendingCommand(message, gameArg, processGameCodes) {
@@ -148,9 +140,6 @@ async function handleHelpCommand(message) {
     '`!sheetscheck` - verify Google Sheets connectivity',
     '`!postpending [all|genshin|hsr|zzz]` - post pending codes from Google Sheets to Discord',
     '`!summon <channelId> [genshin|hsr|zzz] [count]` - send the main promo card preview',
-    '`!summon1 <channelId> [genshin|hsr|zzz] [count]` - send legacy preview design',
-    '`!summon2 <channelId> [genshin|hsr|zzz] [count]` - send stacked preview design',
-    '`!summon3 <channelId> [genshin|hsr|zzz] [count]` - send showcase preview design',
   ];
 
   await message.reply(lines.join('\n'));
@@ -191,7 +180,7 @@ export async function handleAdminMessageCommand({
     return true;
   }
 
-  if (command.startsWith('!summon')) {
+  if (command === '!summon') {
     await handleSummonCommand(message, args, client);
     return true;
   }

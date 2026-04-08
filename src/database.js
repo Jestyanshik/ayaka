@@ -12,7 +12,7 @@ const SHEET_NAMES = {
 };
 const SHEET_HEADERS = {
   codes: [['Code', 'Contents', 'AddedAt', 'Sent']],
-  subscribers: [['UserId', 'AddedAt']],
+  subscribers: [['Username', 'UserId', 'AddedAt']],
 };
 
 let sheetsClientPromise;
@@ -227,7 +227,7 @@ async function ensureSheetExists(sheets, spreadsheetId, sheetTitle) {
   const expectedHeaders = sheetTitle === SHEET_NAMES.Subscribers
     ? SHEET_HEADERS.subscribers
     : SHEET_HEADERS.codes;
-  const lastColumn = sheetTitle === SHEET_NAMES.Subscribers ? 'B' : 'D';
+  const lastColumn = sheetTitle === SHEET_NAMES.Subscribers ? 'C' : 'D';
   const range = `${sheetTitle}!A1:${lastColumn}1`;
   const headerResponse = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
@@ -515,14 +515,14 @@ async function listSubscribersFromSheet() {
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${SHEET_NAMES.Subscribers}!A2:B`,
+      range: `${SHEET_NAMES.Subscribers}!A2:C`,
     }),
     { label: 'Read subscribers list' },
   ).catch(() => ({ data: {} }));
 
   const rows = response.data.values ?? [];
   return rows
-    .map((row) => row[0]?.trim())
+    .map((row) => (row.length >= 3 ? row[1] : row[0])?.trim())
     .filter(Boolean);
 }
 
@@ -531,7 +531,7 @@ async function getSubscriberRows() {
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${SHEET_NAMES.Subscribers}!A2:B`,
+      range: `${SHEET_NAMES.Subscribers}!A2:C`,
     }),
     { label: 'Read subscriber rows' },
   ).catch(() => ({ data: {} }));
@@ -542,14 +542,15 @@ async function getSubscriberRows() {
     spreadsheetId,
     rows: rows.map((row, index) => ({
       rowNumber: index + 2,
-      userId: row[0]?.trim(),
-      addedAt: row[1]?.trim() || '',
+      username: (row.length >= 3 ? row[0] : '')?.trim() || '',
+      userId: (row.length >= 3 ? row[1] : row[0])?.trim(),
+      addedAt: (row.length >= 3 ? row[2] : row[1])?.trim() || '',
     })).filter((row) => row.userId),
   };
 }
 
-async function addSubscriberToSheet(userId) {
-  await addSubscribersToSheet([userId]);
+async function addSubscriberToSheet(userId, username = '') {
+  await addSubscribersToSheet([{ userId, username }]);
   return { subscribed: true };
 }
 
@@ -597,30 +598,39 @@ async function removeSubscriberFromSheet(userId) {
   return { subscribed: false };
 }
 
-async function toggleSubscriberInSheet(userId) {
+async function toggleSubscriberInSheet(userId, username = '') {
   const subscribers = await listSubscribersFromSheet();
 
   if (subscribers.includes(userId)) {
     return removeSubscriberFromSheet(userId);
   }
 
-  return addSubscriberToSheet(userId);
+  return addSubscriberToSheet(userId, username);
 }
 
-async function addSubscribersToSheet(userIds) {
-  const normalizedUserIds = [...new Set(
-    userIds
-      .map((value) => value?.trim())
-      .filter(Boolean),
-  )];
+async function addSubscribersToSheet(subscribers) {
+  const normalizedSubscribers = [];
+  const seenUserIds = new Set();
 
-  if (normalizedUserIds.length === 0) {
+  for (const entry of subscribers) {
+    const userId = typeof entry === 'string' ? entry.trim() : entry?.userId?.trim();
+    const username = typeof entry === 'string' ? '' : (entry?.username || '').trim();
+
+    if (!userId || seenUserIds.has(userId)) {
+      continue;
+    }
+
+    seenUserIds.add(userId);
+    normalizedSubscribers.push({ userId, username });
+  }
+
+  if (normalizedSubscribers.length === 0) {
     return [];
   }
 
   const { sheets, spreadsheetId, rows } = await getSubscriberRows();
   const existingSubscribers = new Set(rows.map((row) => row.userId));
-  const missingSubscribers = normalizedUserIds.filter((userId) => !existingSubscribers.has(userId));
+  const missingSubscribers = normalizedSubscribers.filter((entry) => !existingSubscribers.has(entry.userId));
 
   if (missingSubscribers.length === 0) {
     return [];
@@ -630,17 +640,63 @@ async function addSubscribersToSheet(userIds) {
   await runGoogleRequest(
     () => sheets.spreadsheets.values.append({
       spreadsheetId,
-      range: `${SHEET_NAMES.Subscribers}!A:B`,
+      range: `${SHEET_NAMES.Subscribers}!A:C`,
       valueInputOption: 'RAW',
       insertDataOption: 'INSERT_ROWS',
       requestBody: {
-        values: missingSubscribers.map((userId) => [userId, addedAt]),
+        values: missingSubscribers.map(({ userId, username }) => [username, userId, addedAt]),
       },
     }),
     { label: `Append ${missingSubscribers.length} subscriber(s)` },
   );
 
-  return missingSubscribers;
+  return missingSubscribers.map(({ userId }) => userId);
+}
+
+async function updateSubscriberUsernames(entries) {
+  if (!entries.length) {
+    return 0;
+  }
+
+  const { sheets, spreadsheetId, rows } = await getSubscriberRows();
+  const updates = entries
+    .map((entry) => {
+      const target = rows.find((row) => row.userId === entry.userId);
+      if (!target) {
+        return null;
+      }
+
+      const username = entry.username?.trim() || '';
+      if (!username || target.username === username) {
+        return null;
+      }
+
+      return {
+        rowNumber: target.rowNumber,
+        username,
+      };
+    })
+    .filter(Boolean);
+
+  if (!updates.length) {
+    return 0;
+  }
+
+  await runGoogleRequest(
+    () => sheets.spreadsheets.values.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        valueInputOption: 'RAW',
+        data: updates.map(({ rowNumber, username }) => ({
+          range: `${SHEET_NAMES.Subscribers}!A${rowNumber}`,
+          values: [[username]],
+        })),
+      },
+    }),
+    { label: `Update ${updates.length} subscriber username(s)` },
+  );
+
+  return updates.length;
 }
 
 export const ImportCodeGI = (data) => importCodes(SHEET_NAMES.Genshin_Impact_Codes, data);
@@ -653,5 +709,7 @@ export const MarkCodesSentGI = (rowNumbers) => markPromoCodesSent(SHEET_NAMES.Ge
 export const MarkCodesSentHSR = (rowNumbers) => markPromoCodesSent(SHEET_NAMES.Honkai_Star_Rail_Codes, rowNumbers);
 export const MarkCodesSentZZZ = (rowNumbers) => markPromoCodesSent(SHEET_NAMES.Zenless_Zone_Zero_Codes, rowNumbers);
 export const ListSubscribers = () => listSubscribersFromSheet();
+export const ListSubscriberRows = () => getSubscriberRows().then(({ rows }) => rows);
 export const AddSubscribers = (userIds) => addSubscribersToSheet(userIds);
-export const ToggleSubscriber = (userId) => toggleSubscriberInSheet(userId);
+export const UpdateSubscriberUsernames = (entries) => updateSubscriberUsernames(entries);
+export const ToggleSubscriber = (userId, username = '') => toggleSubscriberInSheet(userId, username);

@@ -27,7 +27,8 @@ function normalizeTtsLanguage(languageInput) {
 }
 
 export async function handleSubscribeInteraction({ interaction, logToFile }) {
-  const { subscribed } = await toggleSubscriber(interaction.user.id);
+  const username = interaction.user.username || interaction.user.tag;
+  const { subscribed } = await toggleSubscriber(interaction.user.id, username);
 
   await interaction.reply({
     content: subscribed

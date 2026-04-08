@@ -46,7 +46,7 @@ export class DiscordBot {
     this.cleanupModerationChannel = this.cleanupModerationChannel.bind(this);
     this.pendingModeration = new Map();
 
-    this.client.on('ready', async () => {
+    this.client.on('clientReady', async () => {
       try {
         await this.loadPendingModeration();
         this.channel = await this.client.channels.fetch(CONSTS.DISCORD_CHANNEL_ID);
@@ -170,9 +170,6 @@ export class DiscordBot {
     const lowerContent = message.content.toLowerCase();
     const isAllowedCommand = [
       '!summon',
-      '!summon1',
-      '!summon2',
-      '!summon3',
       '!postpending',
       '!status',
       '!subs',

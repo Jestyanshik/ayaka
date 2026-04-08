@@ -9,6 +9,9 @@ import {
 } from 'discord.js';
 import { Games } from './consts.js';
 
+const CONTENTS_MAX_LINES = 3;
+const CONTENTS_MAX_LINE_LENGTH = 45;
+
 function getGameInfo(game) {
   switch (game) {
     case Games.HSR:
@@ -72,10 +75,54 @@ function buildCodeBlock(promoCodeInfo) {
   return `### ${'```'}${promoCodeInfo.Code}${'```'}`;
 }
 
+function wrapContents(description) {
+  const normalized = description?.replace(/\s+/gu, ' ').trim() || 'Reward details unavailable';
+  const segments = normalized
+    .split(/,\s*/u)
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+
+  if (segments.length === 0) {
+    return ['Reward details unavailable'];
+  }
+
+  const lines = [];
+  let currentLine = '';
+
+  for (const segment of segments) {
+    const candidate = currentLine ? `${currentLine}, ${segment}` : segment;
+    if (candidate.length <= CONTENTS_MAX_LINE_LENGTH) {
+      currentLine = candidate;
+      continue;
+    }
+
+    if (currentLine) {
+      lines.push(currentLine);
+      if (lines.length >= CONTENTS_MAX_LINES) {
+        return lines;
+      }
+    }
+
+    currentLine = segment;
+  }
+
+  if (currentLine && lines.length < CONTENTS_MAX_LINES) {
+    lines.push(currentLine);
+  }
+
+  return lines.slice(0, CONTENTS_MAX_LINES);
+}
+
+function formatContents(description) {
+  return wrapContents(description)
+    .map((line) => `> ${line}`)
+    .join('\n');
+}
+
 function buildDefaultVariant(promoCodeInfos, gameInfo) {
   return promoCodeInfos.map((promoCodeInfo, index) => {
     const container = new ContainerBuilder().setAccentColor(gameInfo.accentColor);
-    const contents = promoCodeInfo.Description?.trim();
+    const contents = formatContents(promoCodeInfo.Description);
 
     if (index === 0) {
       container.addSectionComponents(buildHeaderSection(gameInfo));
@@ -95,12 +142,10 @@ function buildDefaultVariant(promoCodeInfos, gameInfo) {
         ),
     );
 
-    if (contents) {
-      container.addSeparatorComponents(new SeparatorBuilder());
-      container.addTextDisplayComponents(
-        new TextDisplayBuilder().setContent(`**Contents**\n${contents}`),
-      );
-    }
+    container.addSeparatorComponents(new SeparatorBuilder());
+    container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`**Contents**\n${contents}`),
+    );
 
     return container.toJSON();
   });
@@ -112,7 +157,7 @@ function buildStackedVariant(promoCodeInfos, gameInfo) {
   container.addSeparatorComponents(new SeparatorBuilder());
 
   promoCodeInfos.forEach((promoCodeInfo, index) => {
-    const contents = promoCodeInfo.Description?.trim() || 'Reward details unavailable';
+    const contents = formatContents(promoCodeInfo.Description);
 
     container.addSectionComponents(
       new SectionBuilder()
@@ -141,7 +186,7 @@ function buildStackedVariant(promoCodeInfos, gameInfo) {
 function buildShowcaseVariant(promoCodeInfos, gameInfo) {
   return promoCodeInfos.map((promoCodeInfo, index) => {
     const container = new ContainerBuilder().setAccentColor(gameInfo.accentColor);
-    const contents = promoCodeInfo.Description?.trim() || 'Reward details unavailable';
+    const contents = formatContents(promoCodeInfo.Description);
 
     if (index === 0) {
       container.addSectionComponents(buildHeaderSection(gameInfo));
@@ -175,7 +220,7 @@ function buildShowcaseVariant(promoCodeInfos, gameInfo) {
 function buildCompactVariant(promoCodeInfos, gameInfo) {
   return promoCodeInfos.map((promoCodeInfo, index) => {
     const container = new ContainerBuilder().setAccentColor(gameInfo.accentColor);
-    const contents = promoCodeInfo.Description?.trim() || 'Reward details unavailable';
+    const contents = formatContents(promoCodeInfo.Description);
 
     if (index === 0) {
       container.addSectionComponents(buildHeaderSection(gameInfo));
@@ -195,7 +240,7 @@ function buildCompactVariant(promoCodeInfos, gameInfo) {
         ),
     );
     container.addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(`> ${contents}`),
+      new TextDisplayBuilder().setContent(contents),
     );
 
     return container.toJSON();
