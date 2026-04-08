@@ -80,11 +80,15 @@ function getConnectRequest(token) {
 }
 
 async function tryClickFirstVisible(page, selectors) {
-  for (const selector of selectors) {
-    const locator = page.locator(selector).first();
-    if (await locator.count() > 0 && await locator.isVisible().catch(() => false)) {
-      await locator.click({ timeout: 5_000 }).catch(() => {});
-      return true;
+  const contexts = [page, ...page.frames()];
+
+  for (const context of contexts) {
+    for (const selector of selectors) {
+      const locator = context.locator(selector).first();
+      if (await locator.count() > 0 && await locator.isVisible().catch(() => false)) {
+        await locator.click({ timeout: 5_000 }).catch(() => {});
+        return true;
+      }
     }
   }
 
@@ -92,16 +96,50 @@ async function tryClickFirstVisible(page, selectors) {
 }
 
 async function fillFirstVisible(page, selectors, value) {
-  for (const selector of selectors) {
-    const locator = page.locator(selector).first();
-    const isVisible = await locator.isVisible().catch(() => false);
-    const isEnabled = await locator.isEnabled().catch(() => false);
-    const isEditable = await locator.isEditable().catch(() => false);
+  const contexts = [page, ...page.frames()];
 
-    if (await locator.count() > 0 && isVisible && isEnabled && isEditable) {
-      await locator.fill(value, { timeout: 5_000 });
-      return true;
+  for (const context of contexts) {
+    for (const selector of selectors) {
+      const locator = context.locator(selector).first();
+      const isVisible = await locator.isVisible().catch(() => false);
+      const isEnabled = await locator.isEnabled().catch(() => false);
+      const isEditable = await locator.isEditable().catch(() => false);
+
+      if (await locator.count() > 0 && isVisible && isEnabled && isEditable) {
+        await locator.fill(value, { timeout: 5_000 });
+        return true;
+      }
     }
+  }
+
+  return false;
+}
+
+async function waitForLoginForm(page, timeoutMs = 12_000) {
+  const deadline = Date.now() + timeoutMs;
+  const selectors = [
+    'input[type="password"]:not([disabled]):not([readonly])',
+    'input[autocomplete="current-password"]:not([disabled]):not([readonly])',
+    'input[type="email"]:not([disabled]):not([readonly])',
+    'input[autocomplete="username"]:not([disabled]):not([readonly])',
+  ];
+
+  while (Date.now() < deadline) {
+    const contexts = [page, ...page.frames()];
+
+    for (const context of contexts) {
+      for (const selector of selectors) {
+        const locator = context.locator(selector).first();
+        const visible = await locator.isVisible().catch(() => false);
+        const enabled = await locator.isEnabled().catch(() => false);
+
+        if (await locator.count() > 0 && visible && enabled) {
+          return true;
+        }
+      }
+    }
+
+    await page.waitForTimeout(300);
   }
 
   return false;
@@ -142,7 +180,9 @@ async function loginWithCredentials({
     ]);
     onStep(`Login trigger clicked: ${clickedLogin}`);
 
-    await page.waitForTimeout(2_000);
+    const loginFormVisible = await waitForLoginForm(page);
+    onStep(`Login form visible after trigger: ${loginFormVisible} | frames=${page.frames().length}`);
+    await page.waitForTimeout(1_000);
 
     const emailFilled = await fillFirstVisible(page, [
       'input[type="email"]:not([disabled]):not([readonly])',
