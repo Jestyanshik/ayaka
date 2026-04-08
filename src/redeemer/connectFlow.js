@@ -256,15 +256,16 @@ function renderConnectPage({ request, errorMessage = '', successMessage = '' }) 
   const formBlock = successMessage
     ? '<p class="hint">You can close this page and return to Discord.</p>'
     : `
-      <form method="post">
+      <form method="post" id="connect-form">
         <label>HoYoverse login
           <input type="text" name="login" autocomplete="username" required />
         </label>
         <label>HoYoverse password
           <input type="password" name="password" autocomplete="current-password" required />
         </label>
-        <button type="submit">Connect account</button>
+        <button type="submit" id="connect-submit">Connect account</button>
       </form>
+      <div id="connect-progress" class="status progress hidden">Connecting account... This can take up to a minute. Please do not close the page.</div>
       <p class="hint">Credentials are used only for this login attempt. The bot stores only encrypted session cookies.</p>
     `;
 
@@ -287,7 +288,10 @@ function renderConnectPage({ request, errorMessage = '', successMessage = '' }) 
     .status { margin: 0 0 18px; padding: 12px 14px; border-radius: 12px; }
     .status.error { background: rgba(239,68,68,.15); color: #fecaca; }
     .status.success { background: rgba(34,197,94,.15); color: #bbf7d0; }
+    .status.progress { background: rgba(79,70,229,.16); color: #c7d2fe; }
+    .hidden { display: none; }
     .hint { font-size: 14px; }
+    button[disabled] { opacity: .7; cursor: wait; }
   </style>
 </head>
 <body>
@@ -302,6 +306,19 @@ function renderConnectPage({ request, errorMessage = '', successMessage = '' }) 
     ${statusBlock}
     ${formBlock}
   </div>
+  <script>
+    const form = document.getElementById('connect-form');
+    const submit = document.getElementById('connect-submit');
+    const progress = document.getElementById('connect-progress');
+
+    if (form && submit && progress) {
+      form.addEventListener('submit', () => {
+        submit.disabled = true;
+        submit.textContent = 'Connecting...';
+        progress.classList.remove('hidden');
+      });
+    }
+  </script>
 </body>
 </html>`;
 }
