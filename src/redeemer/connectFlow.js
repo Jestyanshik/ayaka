@@ -94,7 +94,11 @@ async function tryClickFirstVisible(page, selectors) {
 async function fillFirstVisible(page, selectors, value) {
   for (const selector of selectors) {
     const locator = page.locator(selector).first();
-    if (await locator.count() > 0 && await locator.isVisible().catch(() => false)) {
+    const isVisible = await locator.isVisible().catch(() => false);
+    const isEnabled = await locator.isEnabled().catch(() => false);
+    const isEditable = await locator.isEditable().catch(() => false);
+
+    if (await locator.count() > 0 && isVisible && isEnabled && isEditable) {
       await locator.fill(value, { timeout: 5_000 });
       return true;
     }
@@ -133,19 +137,21 @@ async function loginWithCredentials({ gameKey, login, password }) {
     await page.waitForTimeout(2_000);
 
     const emailFilled = await fillFirstVisible(page, [
-      'input[type="email"]',
-      'input[name*="email" i]',
-      'input[autocomplete="username"]',
-      'input[placeholder*="mail" i]',
-      'input[placeholder*="email" i]',
-      'input[type="text"]',
+      'input[type="email"]:not([disabled]):not([readonly])',
+      'input[name*="email" i]:not([disabled]):not([readonly])',
+      'input[name*="account" i]:not([disabled]):not([readonly])',
+      'input[autocomplete="username"]:not([disabled]):not([readonly])',
+      'input[placeholder*="mail" i]:not([disabled]):not([readonly])',
+      'input[placeholder*="email" i]:not([disabled]):not([readonly])',
+      'input[placeholder*="account" i]:not([disabled]):not([readonly])',
+      'input[id*="account" i]:not([disabled]):not([readonly])',
     ], login);
 
     const passwordFilled = await fillFirstVisible(page, [
-      'input[type="password"]',
-      'input[name*="password" i]',
-      'input[autocomplete="current-password"]',
-      'input[placeholder*="password" i]',
+      'input[type="password"]:not([disabled]):not([readonly])',
+      'input[name*="password" i]:not([disabled]):not([readonly])',
+      'input[autocomplete="current-password"]:not([disabled]):not([readonly])',
+      'input[placeholder*="password" i]:not([disabled]):not([readonly])',
     ], password);
 
     if (!emailFilled || !passwordFilled) {
