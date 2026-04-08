@@ -5,7 +5,9 @@
   "main": "src/index.js",
   "type": "module",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "redeem:login": "node src/redeemer-login.js",
+    "redeem:accounts": "node src/redeemer-accounts.js"
   },
   "keywords": [],
   "author": "",
@@ -15,7 +17,8 @@
     "discord.js": "^14.26.2",
     "dotenv": "^16.3.1",
     "express": "^4.18.2",
-    "googleapis": "^171.4.0"
+    "googleapis": "^171.4.0",
+    "playwright": "^1.59.1"
   },
   "optionalDependencies": {
     "node-hide-console-window": "2.2.0"

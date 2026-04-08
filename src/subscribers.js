@@ -1,4 +1,10 @@
-import { ListSubscriberRows, ListSubscribers, ToggleSubscriber, UpdateSubscriberUsernames } from './database.js';
+import {
+  ListSubscriberRows,
+  ListSubscribers,
+  ToggleSubscriber,
+  UpdateSubscriberDeliveryStatuses,
+  UpdateSubscriberUsernames,
+} from './database.js';
 
 export async function listSubscribers() {
   return ListSubscribers();
@@ -14,4 +20,8 @@ export async function listSubscriberRows() {
 
 export async function updateSubscriberUsernames(entries) {
   return UpdateSubscriberUsernames(entries);
+}
+
+export async function updateSubscriberDeliveryStatuses(entries) {
+  return UpdateSubscriberDeliveryStatuses(entries);
 }

@@ -79,7 +79,7 @@ export function buildGameJobs(parserPayloadsByGame = new Map()) {
   return GAME_DEFINITIONS.map((definition) => ({
     label: definition.commandAliases[0],
     parseFunc: parserPayloadsByGame.has(definition.game)
-      ? () => definition.importFn(parserPayloadsByGame.get(definition.game))
+      ? () => definition.importFn(parserPayloadsByGame.get(definition.game), { source: 'parser' })
       : null,
     gameType: definition.game,
     channelId: definition.channelId,

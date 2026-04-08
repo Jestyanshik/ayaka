@@ -28,6 +28,29 @@ const commands = [
     description: 'Подписаться или отписаться от уведомлений о новых промокодах.',
   },
   {
+    name: 'redeem-connect',
+    description: 'Connect your HoYoverse account for auto-redeem.',
+    options: [
+      {
+        name: 'account-id',
+        description: 'Short alias for this redeem account.',
+        type: ApplicationCommandOptionType.String,
+        required: true,
+      },
+      {
+        name: 'game',
+        description: 'Choose the game for this redeem session.',
+        type: ApplicationCommandOptionType.String,
+        required: true,
+        choices: [
+          { name: 'Genshin Impact', value: 'genshin' },
+          { name: 'Honkai: Star Rail', value: 'hsr' },
+          { name: 'Zenless Zone Zero', value: 'zzz' },
+        ],
+      },
+    ],
+  },
+  {
     name: 'urlconvert',
     description: 'Convert promo codes into direct redemption links.',
     options: [

@@ -132,7 +132,9 @@ export async function handleCodeModerationRequest({
       game: input.game,
       gameLabel: getGameLabel(input.game),
       submitterId: interaction.user.id,
+      submitterUsername: interaction.user.username || interaction.user.tag,
       submitterTag: interaction.user.tag,
+      source: `manual:${interaction.user.username || interaction.user.tag}`,
       codes,
     });
   }

@@ -2,7 +2,7 @@ import { MessageFlags } from 'discord.js';
 import * as CONSTS from './consts.js';
 import { EmbedFromCodes } from './embedcreater.js';
 import { botConfig } from './config.js';
-import { listSubscribers } from './subscribers.js';
+import { listSubscriberRows, updateSubscriberDeliveryStatuses } from './subscribers.js';
 import { getGameDefinition, getGameLabel } from './gameCatalog.js';
 
 function chunkArray(items, chunkSize) {
@@ -50,19 +50,26 @@ export async function sendCodesToSubscribers(
     logToFile = () => {},
   } = {},
 ) {
-  const subscribers = await listSubscribers();
+  const subscribers = await listSubscriberRows();
+  const deliveryResults = [];
 
-  for (const userId of subscribers) {
+  for (const subscriber of subscribers) {
     try {
-      const user = await client.users.fetch(userId);
+      const user = await client.users.fetch(subscriber.userId);
       await sendComponentMessage(user, messageData);
+      deliveryResults.push({ userId: subscriber.userId, success: true });
 
       if (delayMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
     } catch (error) {
-      logToFile(`Failed to send to user ${userId}: ${error.message}`, 'ERROR');
+      deliveryResults.push({ userId: subscriber.userId, success: false });
+      logToFile(`Failed to send to user ${subscriber.userId}: ${error.message}`, 'ERROR');
     }
+  }
+
+  if (deliveryResults.length > 0) {
+    await updateSubscriberDeliveryStatuses(deliveryResults);
   }
 }
 
@@ -79,7 +86,9 @@ export async function publishCodeSubmission(
   const channelId = getGameChannelId(submission.game);
   const payload = buildCodesPayload(submission.codes.map((code) => code.Code).join('\n'));
 
-  await importFn(payload);
+  await importFn(payload, {
+    source: submission.source || `manual:${submission.submitterUsername || submission.submitterTag || submission.submitterId}`,
+  });
 
   const pendingRows = await getPendingFn();
   const matchedRows = pendingRows.filter((row) => (

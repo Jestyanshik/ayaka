@@ -2,12 +2,13 @@ import 'dotenv/config';
 import { exec } from 'node:child_process';
 import express from 'express';
 import { DiscordBot } from './bot.js';
-import { logViewerConfig } from './config.js';
+import { logViewerConfig, webConfig } from './config.js';
 import { logToFile } from './logger.js';
 import { registerLogViewerRoutes } from './logViewer.js';
+import { registerRedeemConnectRoutes } from './redeemer/connectFlow.js';
 
 const botName = process.env.BOT_NAME || 'Discord Bot';
-const PORT = process.env.PORT || 3000;
+const PORT = webConfig.port;
 
 process.title = `${botName} | PID: ${process.pid}`;
 
@@ -44,8 +45,11 @@ try {
 }
 
 const app = express();
+app.use(express.urlencoded({ extended: false }));
+app.use(express.json());
 
 registerLogViewerRoutes(app);
+registerRedeemConnectRoutes(app);
 
 app.get('/', (_req, res) => {
   res.send('AYAKA BOT');

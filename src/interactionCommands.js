@@ -9,6 +9,7 @@ import { toggleSubscriber } from './subscribers.js';
 import { getGameLabel } from './gameCatalog.js';
 import { handleCodeModerationRequest } from './moderation.js';
 import { logUserAction } from './logger.js';
+import { buildRedeemConnectUrl, createRedeemConnectRequest } from './redeemer/connectFlow.js';
 
 const COOLDOWN_MS = 20_000;
 let lastTtsUsed = 0;
@@ -193,6 +194,31 @@ export async function handleUrlConvertInteraction({ interaction }) {
   await interaction.reply({ content, ephemeral: true });
 }
 
+export async function handleRedeemConnectInteraction({ interaction }) {
+  const accountAlias = interaction.options.getString('account-id', true).trim();
+  const game = interaction.options.getString('game', true).trim().toLowerCase();
+
+  const request = createRedeemConnectRequest({
+    userId: interaction.user.id,
+    userTag: interaction.user.tag,
+    accountAlias,
+    game,
+  });
+
+  const connectUrl = buildRedeemConnectUrl(request.token);
+
+  await interaction.reply({
+    content: [
+      `Connect link for \`${accountAlias}\` (${game}):`,
+      connectUrl,
+      '',
+      'The link is one-time and expires in 15 minutes.',
+      'Use it to sign in on the web page. The bot will store only encrypted session cookies.',
+    ].join('\n'),
+    ephemeral: true,
+  });
+}
+
 export async function dispatchInteractionCommand({
   interaction,
   client,
@@ -221,6 +247,9 @@ export async function dispatchInteractionCommand({
       return true;
     case 'urlconvert':
       await handleUrlConvertInteraction({ interaction });
+      return true;
+    case 'redeem-connect':
+      await handleRedeemConnectInteraction({ interaction });
       return true;
     default:
       return false;

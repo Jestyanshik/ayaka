@@ -29,6 +29,12 @@ export const files = {
   googleSheetsState: process.env.GOOGLE_SHEETS_STATE_FILE
     ? path.resolve(process.env.GOOGLE_SHEETS_STATE_FILE)
     : resolveFromRoot('storage', 'google_sheets.json'),
+  redeemerAccounts: process.env.REDEEMER_ACCOUNTS_FILE
+    ? path.resolve(process.env.REDEEMER_ACCOUNTS_FILE)
+    : resolveFromRoot('storage', 'redeemer', 'accounts.json'),
+  redeemerSessionsDir: process.env.REDEEMER_SESSIONS_DIR
+    ? path.resolve(process.env.REDEEMER_SESSIONS_DIR)
+    : resolveFromRoot('storage', 'redeemer', 'sessions'),
 };
 
 export const pythonBin = process.env.PYTHON_BIN
@@ -51,6 +57,11 @@ export const botConfig = {
   subscriberDmDelayMs: parsePositiveIntEnv(process.env.SUBSCRIBER_DM_DELAY_MS, 1_000),
 };
 
+export const redeemerConfig = {
+  defaultGame: process.env.REDEEMER_DEFAULT_GAME || 'genshin',
+  encryptionKey: process.env.REDEEMER_ENCRYPTION_KEY || '',
+};
+
 export const logViewerConfig = {
   enabled: process.env.LOG_VIEWER_ENABLED === 'true',
   path: process.env.LOG_VIEWER_PATH || '/logs',
@@ -58,4 +69,10 @@ export const logViewerConfig = {
   token: process.env.LOG_VIEWER_TOKEN || '',
   recentLimit: parsePositiveIntEnv(process.env.LOG_VIEWER_RECENT_LIMIT, 300),
   recentBytes: parsePositiveIntEnv(process.env.LOG_VIEWER_RECENT_BYTES, 512 * 1024),
+};
+
+export const webConfig = {
+  port: parsePositiveIntEnv(process.env.PORT, 3000),
+  publicBaseUrl: process.env.PUBLIC_BASE_URL || `http://localhost:${parsePositiveIntEnv(process.env.PORT, 3000)}`,
+  redeemConnectTtlMs: parsePositiveIntEnv(process.env.REDEEM_CONNECT_TTL_MS, 15 * 60 * 1000),
 };
