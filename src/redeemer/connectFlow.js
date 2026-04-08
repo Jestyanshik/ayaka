@@ -107,7 +107,12 @@ async function fillFirstVisible(page, selectors, value) {
   return false;
 }
 
-async function loginWithCredentials({ gameKey, login, password }) {
+async function loginWithCredentials({
+  gameKey,
+  login,
+  password,
+  onStep = () => {},
+}) {
   const game = getRedeemGame(gameKey);
   const { chromium } = await loadPlaywright();
   const browser = await chromium.launch({ headless: true });
@@ -115,15 +120,17 @@ async function loginWithCredentials({ gameKey, login, password }) {
   try {
     const context = await browser.newContext();
     const page = await context.newPage();
+    onStep(`Opening redeem page: ${game.redeemUrl}`);
 
     await page.goto(game.redeemUrl, {
       waitUntil: 'domcontentloaded',
       timeout: 60_000,
     });
+    onStep(`Redeem page loaded. Title: ${await page.title().catch(() => 'unknown')}`);
 
     await page.waitForTimeout(1_500);
 
-    await tryClickFirstVisible(page, [
+    const clickedLogin = await tryClickFirstVisible(page, [
       'button:has-text("Log In")',
       'button:has-text("Login")',
       'button:has-text("Sign In")',
@@ -133,6 +140,7 @@ async function loginWithCredentials({ gameKey, login, password }) {
       'text=/^log in$/i',
       'text=/^sign in$/i',
     ]);
+    onStep(`Login trigger clicked: ${clickedLogin}`);
 
     await page.waitForTimeout(2_000);
 
@@ -146,6 +154,7 @@ async function loginWithCredentials({ gameKey, login, password }) {
       'input[placeholder*="account" i]:not([disabled]):not([readonly])',
       'input[id*="account" i]:not([disabled]):not([readonly])',
     ], login);
+    onStep(`Login field filled: ${emailFilled}`);
 
     const passwordFilled = await fillFirstVisible(page, [
       'input[type="password"]:not([disabled]):not([readonly])',
@@ -153,6 +162,7 @@ async function loginWithCredentials({ gameKey, login, password }) {
       'input[autocomplete="current-password"]:not([disabled]):not([readonly])',
       'input[placeholder*="password" i]:not([disabled]):not([readonly])',
     ], password);
+    onStep(`Password field filled: ${passwordFilled}`);
 
     if (!emailFilled || !passwordFilled) {
       throw new Error('Login form was not detected. The page layout may have changed.');
@@ -167,6 +177,7 @@ async function loginWithCredentials({ gameKey, login, password }) {
       'text=/^log in$/i',
       'text=/^sign in$/i',
     ]);
+    onStep(`Login submit clicked: ${submitClicked}`);
 
     if (!submitClicked) {
       throw new Error('Login submit button was not detected.');
@@ -174,12 +185,14 @@ async function loginWithCredentials({ gameKey, login, password }) {
 
     await page.waitForLoadState('networkidle', { timeout: 30_000 }).catch(() => {});
     await page.waitForTimeout(4_000);
+    onStep(`Post-login page title: ${await page.title().catch(() => 'unknown')}`);
 
     const storageState = await context.storageState();
     const hasSessionCookies = storageState.cookies.some((cookie) => (
       /hoyoverse|mihoyo|hoyo/iu.test(cookie.domain)
     ));
     const passwordFieldStillVisible = await page.locator('input[type="password"]').first().isVisible().catch(() => false);
+    onStep(`Session cookies detected: ${hasSessionCookies} | password field visible: ${passwordFieldStillVisible}`);
 
     if (!hasSessionCookies || passwordFieldStillVisible) {
       throw new Error('Login did not complete. It may require captcha, 2FA, or updated selectors.');
@@ -284,12 +297,16 @@ export function registerRedeemConnectRoutes(app) {
     }
 
     request.status = 'processing';
+    logToFile(`Redeem connect started for ${request.userTag}: ${request.accountAlias} (${request.game})`).catch(() => {});
 
     try {
       const storageState = await loginWithCredentials({
         gameKey: request.game,
         login,
         password,
+        onStep: (message) => {
+          logToFile(`Redeem connect step for ${request.userTag}: ${message}`).catch(() => {});
+        },
       });
 
       await upsertRedeemerAccount({
