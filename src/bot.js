@@ -128,6 +128,7 @@ export class DiscordBot {
         case 'code':
         case 'qwen3tts':
         case 'urlconvert':
+        case 'redeem-connect':
           if (await dispatchInteractionCommand({
             interaction,
             client: this.client,
