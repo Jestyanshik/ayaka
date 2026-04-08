@@ -1,0 +1,54 @@
+import * as CONSTS from './consts.js';
+
+const MANUAL_CODE_LIMIT = 25;
+const MANUAL_CODE_MIN_LENGTH = 5;
+const PROMO_CODE_PATTERN = /^[A-Z0-9]{5,20}$/iu;
+const BLOCKED_CODE_SUBSTRINGS = [
+  'FUCK',
+  'SHIT',
+  'BITCH',
+  'CUNT',
+  'NIGGER',
+  'NIGGA',
+  'WHORE',
+  'SLUT',
+  'PENIS',
+  'VAGINA',
+  'HITLER',
+];
+
+export function parseCodesFromString(rawCodes) {
+  return rawCodes
+    .split(/\s+/u)
+    .map((code) => code.trim())
+    .filter((code) => code.length > 0 && code.length < MANUAL_CODE_LIMIT)
+    .slice(0, CONSTS.EMBED_LIMIT)
+    .map((code) => new CONSTS.PromoCodeInfo(code, ''));
+}
+
+export function normalizePromoCode(code) {
+  return code.trim().toUpperCase();
+}
+
+export function validatePromoCodes(codes) {
+  const invalidCodes = [];
+
+  for (const promoCodeInfo of codes) {
+    const code = normalizePromoCode(promoCodeInfo.Code);
+    const hasBlockedSubstring = BLOCKED_CODE_SUBSTRINGS.some((blocked) => code.includes(blocked));
+
+    if (
+      code.length < MANUAL_CODE_MIN_LENGTH
+      || code.length >= MANUAL_CODE_LIMIT
+      || !PROMO_CODE_PATTERN.test(code)
+      || hasBlockedSubstring
+    ) {
+      invalidCodes.push(code);
+    }
+  }
+
+  return {
+    valid: invalidCodes.length === 0,
+    invalidCodes,
+  };
+}

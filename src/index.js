@@ -1,48 +1,71 @@
 import 'dotenv/config';
+import { exec } from 'node:child_process';
+import express from 'express';
 import { DiscordBot } from './bot.js';
-import { exec } from 'child_process';
-import express from 'express'; // добавляем Express
+import { logViewerConfig } from './config.js';
+import { logToFile } from './logger.js';
+import { registerLogViewerRoutes } from './logViewer.js';
 
-// Установка заголовка процесса
-process.title = `🤖 ${process.env.BOT_NAME || 'Discord Bot'} | PID: ${process.pid}`;
+const botName = process.env.BOT_NAME || 'Discord Bot';
+const PORT = process.env.PORT || 3000;
 
-// Дополнительно для Windows: меняем заголовок окна
+process.title = `${botName} | PID: ${process.pid}`;
+
 if (process.platform === 'win32') {
-  exec(`powershell -command "$host.ui.RawUI.WindowTitle = '${process.env.BOT_NAME || 'Discord Bot'} | PID: ${process.pid}'"`);
+  const safeTitle = `${botName} | PID: ${process.pid}`.replace(/'/g, "''");
+  try {
+    exec(`powershell -command "$host.ui.RawUI.WindowTitle = '${safeTitle}'"`, (error) => {
+      if (error) {
+        console.warn(`Unable to update console title: ${error.message}`);
+      }
+    });
+  } catch (error) {
+    console.warn(`Unable to update console title: ${error.message}`);
+  }
 }
 
-// Логирование старта
-console.log(`
-==================================
-🚀 Запуск ${process.env.BOT_NAME || 'Discord Bot'}
-📌 PID: ${process.pid}
-🕒 ${new Date().toLocaleString()}
-==================================
-`);
+await logToFile([
+  '==================================',
+  `Starting ${botName}`,
+  `PID: ${process.pid}`,
+  `Time: ${new Date().toLocaleString()}`,
+  '==================================',
+].join('\n'));
 
-// Инициализация бота
 try {
-  const bot = new DiscordBot(process.env.DISCORD_TOKEN);
+  new DiscordBot(process.env.DISCORD_TOKEN);
 
   process.on('exit', () => {
-    console.log('Бот корректно завершил работу');
+    console.log('Bot shut down cleanly.');
   });
-
 } catch (error) {
-  console.error('Фатальная ошибка при запуске:', error);
+  await logToFile(`Fatal startup error: ${error.stack || error.message}`, 'ERROR');
   process.exit(1);
 }
 
-// ========================
-// Мини-веб-сервер для Render
-// ========================
 const app = express();
-const PORT = process.env.PORT || 3000;
 
-app.get('/', (req, res) => {
-  res.send('AYAKA BOT'); // текст на главной странице
+registerLogViewerRoutes(app);
+
+app.get('/', (_req, res) => {
+  res.send('AYAKA BOT');
+});
+
+app.use((error, _req, res, _next) => {
+  logToFile(`Web server error: ${error.stack || error.message}`, 'ERROR').catch(() => {});
+  res.status(500).send('Internal server error');
 });
 
 app.listen(PORT, () => {
-  console.log(`🌐 Web-сервер запущен на порту ${PORT}`);
+  const viewerHint = logViewerConfig.enabled ? ` | log viewer: ${logViewerConfig.path}` : '';
+  logToFile(`Web server started on port ${PORT}${viewerHint}`).catch(() => {});
+});
+
+process.on('unhandledRejection', (reason) => {
+  const message = reason instanceof Error ? reason.stack || reason.message : String(reason);
+  logToFile(`Unhandled rejection: ${message}`, 'ERROR').catch(() => {});
+});
+
+process.on('uncaughtException', (error) => {
+  logToFile(`Uncaught exception: ${error.stack || error.message}`, 'ERROR').catch(() => {});
 });

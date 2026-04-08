@@ -1,6 +1,13 @@
 *.env
+.env
 /node_modules
+venv/
 deno.lock
-code.txt
-start.bat
-*.txt
+!.env.example
+bot.log
+logs/
+storage/
+tmp_tts_blocks/
+src/temp/
+__pycache__/
+src/__pycache__/

@@ -1,86 +1,222 @@
-import{ EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ThumbnailBuilder, ContainerBuilder, AttachmentBuilder, FileBuilder, TextDisplayBuilder, SectionBuilder, MediaGalleryBuilder, SeparatorBuilder} from 'discord.js';
-import { Games, PromoCodeInfo } from './consts.js'
+import {
+  ButtonBuilder,
+  ButtonStyle,
+  ContainerBuilder,
+  SectionBuilder,
+  SeparatorBuilder,
+  TextDisplayBuilder,
+  ThumbnailBuilder,
+} from 'discord.js';
+import { Games } from './consts.js';
 
-/** @param {Games} game */
 function getGameInfo(game) {
-    switch (game) {
-        case Games.HSR:
-            return {Title: 'Honkai Star Rail', Thumbnail: 'https://i.imgur.com/srrMV5d.png', ShortName: 'hsr', Gift: 'gift'};
-        case Games.Genshin_Impact:
-            return {Title: 'Genshin Impact', Thumbnail: 'https://i.imgur.com/TUpUb9U.png', ShortName: 'genshin', Gift: 'gift'};
-        case Games.ZZZ:
-            return {Title: 'Zenless Zone Zero', Thumbnail: 'https://i.imgur.com/76pXfM8.png', ShortName: 'zenless', Gift: 'redemption'}
-    }
+  switch (game) {
+    case Games.HSR:
+      return {
+        title: 'Honkai Star Rail',
+        thumbnail: 'https://i.imgur.com/srrMV5d.png',
+        shortName: 'hsr',
+        giftPath: 'gift',
+        accentColor: 0x6C5CE7,
+        headerTopPad: 'ㅤㅤㅤ ',
+        headerBottomPad: 'ㅤㅤㅤㅤ',
+      };
+    case Games.Genshin_Impact:
+      return {
+        title: 'Genshin Impact',
+        thumbnail: 'https://i.imgur.com/TUpUb9U.png',
+        shortName: 'genshin',
+        giftPath: 'gift',
+        accentColor: 0x2EC4B6,
+        headerTopPad: 'ㅤㅤㅤ  ',
+        headerBottomPad: 'ㅤㅤㅤㅤ',
+      };
+    case Games.ZZZ:
+      return {
+        title: 'Zenless Zone Zero',
+        thumbnail: 'https://i.imgur.com/76pXfM8.png',
+        shortName: 'zenless',
+        giftPath: 'redemption',
+        accentColor: 0xFF7A00,
+        headerTopPad: 'ㅤㅤㅤ',
+        headerBottomPad: 'ㅤㅤㅤㅤ',
+      };
+    default:
+      throw new Error(`Unsupported game type: ${game}`);
+  }
 }
 
-/** 
- * @param {Array<PromoCodeInfo>} promoCodeInfos
- * @param {Games} game
- */
-export async function EmbedFromCodes(promoCodeInfos, game){
-    let code_links = [];
-    let code_name = [];
-    const gameInfo = getGameInfo(game);
+function getHeaderContent(gameInfo) {
+  return `# ${gameInfo.headerTopPad}${gameInfo.title}${gameInfo.headerTopPad}\n## ${gameInfo.headerBottomPad}Promotional Codesㅤ`;
+}
 
-    for(let promo_code_info of promoCodeInfos) {
-        code_name.push(promo_code_info.Code);
-        // code_links.push(`[${promo_code_info.Code}](<https://${gameInfo.ShortName}.hoyoverse.com/${gameInfo.Gift}?code=${promo_code_info.Code}>)`)
-        code_links.push(`https://${gameInfo.ShortName}.hoyoverse.com/${gameInfo.Gift}?code=${promo_code_info.Code}`)
-        // if (promo_code_info.Description !== '') {
-        //     code_links.push(` - ${promo_code_info.Description}`);
-        // }
-    }
-    const container = new ContainerBuilder();
-    container.setAccentColor(0x0099FF)
-    const text1 = new TextDisplayBuilder().setContent(`# ‎ ‎ ‎ ‎ ‎ ‎ ‎${gameInfo.Title} ‎ ‎ ‎ ‎ ‎\n  # ‎ ‎ ‎ ‎ ‎ ‎ ‎Promotional Code‎ ‎ ‎ ‎ ‎ `)
-    const Thumbnail = new ThumbnailBuilder({
+function getCodeUrl(gameInfo, promoCode) {
+  return `https://${gameInfo.shortName}.hoyoverse.com/${gameInfo.giftPath}?code=${promoCode}`;
+}
+
+function buildHeaderSection(gameInfo) {
+  return new SectionBuilder()
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(getHeaderContent(gameInfo)),
+    )
+    .setThumbnailAccessory(
+      new ThumbnailBuilder({
         media: {
-            url: gameInfo.Thumbnail,
-            // url: 'https://cdn.discordapp.com/attachments/1194202868824158248/1407484026855493753/3F3F3F3F3F.webp?ex=68a64525&is=68a4f3a5&hm=326305ec8db41a658e31524573ae5cdee6f363b4c547554203dd5ae971e96524&'
-        }
-    })
-    const section1 = new SectionBuilder()
-        .addTextDisplayComponents(text1)
-        .setThumbnailAccessory(Thumbnail)
-    container.addSectionComponents(section1)
-    const separator = new SeparatorBuilder()
-    container.addSeparatorComponents(separator)
-    let i = -1
-    for(let code of code_name){
-        i++
-        const text2 = new TextDisplayBuilder().setContent(`### ${"```"}${code}${"```"}`)
-        const button = new ButtonBuilder().setLabel('Link').setURL(code_links[i]).setStyle(ButtonStyle.Link)
-        const section2 = new SectionBuilder()
-            .addTextDisplayComponents(text2)
-            .setButtonAccessory(button)
-        container.addSectionComponents(section2)
-        // const section3 = new SectionBuilder()
-        //     .setButtonAccessory(button)
-        // container.addSectionComponents(section3)
-    }
-    console.log(container, 'embedcreater')
-    return {
-        components: [container.toJSON()]
+          url: gameInfo.thumbnail,
+        },
+      }),
+    );
+}
+
+function buildCodeBlock(promoCodeInfo) {
+  return `### ${'```'}${promoCodeInfo.Code}${'```'}`;
+}
+
+function buildDefaultVariant(promoCodeInfos, gameInfo) {
+  return promoCodeInfos.map((promoCodeInfo, index) => {
+    const container = new ContainerBuilder().setAccentColor(gameInfo.accentColor);
+    const contents = promoCodeInfo.Description?.trim();
+
+    if (index === 0) {
+      container.addSectionComponents(buildHeaderSection(gameInfo));
+      container.addSeparatorComponents(new SeparatorBuilder());
     }
 
-    // console.log(container, 'asdasdasdas')
-    // interaction.reply({
-    //     flags: MessageFlags.IsComponentsV2,
-    //     components: [container]
-    // })
-    // return
+    container.addSectionComponents(
+      new SectionBuilder()
+        .addTextDisplayComponents(
+          new TextDisplayBuilder().setContent(buildCodeBlock(promoCodeInfo)),
+        )
+        .setButtonAccessory(
+          new ButtonBuilder()
+            .setLabel('Open link')
+            .setURL(getCodeUrl(gameInfo, promoCodeInfo.Code))
+            .setStyle(ButtonStyle.Link),
+        ),
+    );
 
+    if (contents) {
+      container.addSeparatorComponents(new SeparatorBuilder());
+      container.addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(`**Contents**\n${contents}`),
+      );
+    }
 
+    return container.toJSON();
+  });
+}
 
+function buildStackedVariant(promoCodeInfos, gameInfo) {
+  const container = new ContainerBuilder().setAccentColor(gameInfo.accentColor);
+  container.addSectionComponents(buildHeaderSection(gameInfo));
+  container.addSeparatorComponents(new SeparatorBuilder());
 
-    // const Embed = new EmbedBuilder( )
-    //     .setColor(0x0099FF)
-    //     .setTitle(`${gameInfo.Title} promotional code`)
-    //     .setDescription(' ')
-    //     .setThumbnail(gameInfo.Thumbnail)
-    //     .addFields(
-    //         { name: `Code`, value: code_name.join('\n'), inline: true },
-    //         { name: `Link`, value: code_links.join('\n'), inline: true }
-    //     )
-    //     return Embed
-} 
+  promoCodeInfos.forEach((promoCodeInfo, index) => {
+    const contents = promoCodeInfo.Description?.trim() || 'Reward details unavailable';
+
+    container.addSectionComponents(
+      new SectionBuilder()
+        .addTextDisplayComponents(
+          new TextDisplayBuilder().setContent(buildCodeBlock(promoCodeInfo)),
+        )
+        .setButtonAccessory(
+          new ButtonBuilder()
+            .setLabel('Open link')
+            .setURL(getCodeUrl(gameInfo, promoCodeInfo.Code))
+            .setStyle(ButtonStyle.Link),
+        ),
+    );
+    container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`**Contents**\n${contents}`),
+    );
+
+    if (index < promoCodeInfos.length - 1) {
+      container.addSeparatorComponents(new SeparatorBuilder());
+    }
+  });
+
+  return [container.toJSON()];
+}
+
+function buildShowcaseVariant(promoCodeInfos, gameInfo) {
+  return promoCodeInfos.map((promoCodeInfo, index) => {
+    const container = new ContainerBuilder().setAccentColor(gameInfo.accentColor);
+    const contents = promoCodeInfo.Description?.trim() || 'Reward details unavailable';
+
+    if (index === 0) {
+      container.addSectionComponents(buildHeaderSection(gameInfo));
+      container.addSeparatorComponents(new SeparatorBuilder());
+    }
+
+    container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent('**Promotional Code**'),
+    );
+    container.addSectionComponents(
+      new SectionBuilder()
+        .addTextDisplayComponents(
+          new TextDisplayBuilder().setContent(buildCodeBlock(promoCodeInfo)),
+        )
+        .setButtonAccessory(
+          new ButtonBuilder()
+            .setLabel('Redeem')
+            .setURL(getCodeUrl(gameInfo, promoCodeInfo.Code))
+            .setStyle(ButtonStyle.Link),
+        ),
+    );
+    container.addSeparatorComponents(new SeparatorBuilder());
+    container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`**Contents**\n${contents}`),
+    );
+
+    return container.toJSON();
+  });
+}
+
+function buildCompactVariant(promoCodeInfos, gameInfo) {
+  return promoCodeInfos.map((promoCodeInfo, index) => {
+    const container = new ContainerBuilder().setAccentColor(gameInfo.accentColor);
+    const contents = promoCodeInfo.Description?.trim() || 'Reward details unavailable';
+
+    if (index === 0) {
+      container.addSectionComponents(buildHeaderSection(gameInfo));
+      container.addSeparatorComponents(new SeparatorBuilder());
+    }
+
+    container.addSectionComponents(
+      new SectionBuilder()
+        .addTextDisplayComponents(
+          new TextDisplayBuilder().setContent(buildCodeBlock(promoCodeInfo)),
+        )
+        .setButtonAccessory(
+          new ButtonBuilder()
+            .setLabel('Claim code')
+            .setURL(getCodeUrl(gameInfo, promoCodeInfo.Code))
+            .setStyle(ButtonStyle.Link),
+        ),
+    );
+    container.addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`> ${contents}`),
+    );
+
+    return container.toJSON();
+  });
+}
+
+export async function EmbedFromCodes(promoCodeInfos, game, variant = 'default') {
+  const gameInfo = getGameInfo(game);
+
+  switch (variant) {
+    case 'default':
+      return { components: buildCompactVariant(promoCodeInfos, gameInfo) };
+    case 'legacy':
+      return { components: buildDefaultVariant(promoCodeInfos, gameInfo) };
+    case 'stacked':
+      return { components: buildStackedVariant(promoCodeInfos, gameInfo) };
+    case 'showcase':
+      return { components: buildShowcaseVariant(promoCodeInfos, gameInfo) };
+    case 'compact':
+      return { components: buildCompactVariant(promoCodeInfos, gameInfo) };
+    default:
+      return { components: buildCompactVariant(promoCodeInfos, gameInfo) };
+  }
+}

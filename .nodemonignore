@@ -1,0 +1,15 @@
+# Игнорируем last_posts.json
+last_posts.json
+
+# Игнорируем папку с медиа
+E:/user/videos/RedditMediaBot/*
+
+# Игнорируем node_modules
+node_modules/*
+
+# Игнорируем логи
+*.log
+
+# Временные файлы
+*.tmp
+*.temp
