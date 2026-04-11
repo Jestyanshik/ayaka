@@ -2,8 +2,10 @@ import { MessageFlags } from 'discord.js';
 import * as CONSTS from './consts.js';
 import { EmbedFromCodes } from './embedcreater.js';
 import { botConfig } from './config.js';
+import { autoRedeemPendingCodes, prepareRowsForPublicationByGame, validateCodeWithPrimaryAccount } from './redeemer/autoRedeem.js';
 import { listSubscriberRows, updateSubscriberDeliveryStatuses } from './subscribers.js';
 import { getGameDefinition, getGameLabel } from './gameCatalog.js';
+import { DeleteCodeRowsGI, DeleteCodeRowsHSR, DeleteCodeRowsZZZ } from './database.js';
 
 function chunkArray(items, chunkSize) {
   const chunks = [];
@@ -31,8 +33,88 @@ export function getMarkCodesSentFn(game) {
   return getGameDefinition(game).markSentFn;
 }
 
+export function buildUserSource(usernameOrTagOrId) {
+  const raw = String(usernameOrTagOrId || '').trim();
+  const safe = raw.replace(/"/gu, '\'') || 'unknown';
+  return `user-"${safe}"`;
+}
+
+export function getDeleteCodesFn(game) {
+  switch (game) {
+    case CONSTS.Games.Genshin_Impact:
+      return DeleteCodeRowsGI;
+    case CONSTS.Games.HSR:
+      return DeleteCodeRowsHSR;
+    case CONSTS.Games.ZZZ:
+      return DeleteCodeRowsZZZ;
+    default:
+      throw new Error(`Unknown game type: ${game}`);
+  }
+}
+
 export function buildCodesPayload(rawCodes) {
   return rawCodes.replace(/\s+/gu, '\n').trim();
+}
+
+function getSubscriberNotificationFlag(subscriber, gameType) {
+  switch (gameType) {
+    case CONSTS.Games.Genshin_Impact:
+      return subscriber.codeNotificationsGI;
+    case CONSTS.Games.HSR:
+      return subscriber.codeNotificationsHSR;
+    case CONSTS.Games.ZZZ:
+      return subscriber.codeNotificationsZZZ;
+    default:
+      return subscriber.codeNotifications;
+  }
+}
+
+async function publishRowsToTargets(
+  client,
+  rows,
+  gameType,
+  channelId,
+  {
+    logToFile = () => {},
+    markSentFn = null,
+  } = {},
+) {
+  const rowChunks = chunkArray(rows, botConfig.maxCodesPerMessage);
+  const channel = await client.channels.fetch(channelId);
+  const postedRows = [];
+
+  for (const rowChunk of rowChunks) {
+    const codeChunk = rowChunk.map((row) => new CONSTS.PromoCodeInfo(row.code, row.description));
+    const messageData = await EmbedFromCodes(codeChunk, gameType);
+
+    if (channel) {
+      await sendComponentMessage(channel, messageData);
+      logToFile(
+        `Posted ${getGameLabel(gameType)} code chunk to channel ${channelId}: ${rowChunk.map((row) => row.code).join(', ')}`,
+      );
+    }
+
+    if (typeof markSentFn === 'function') {
+      await markSentFn(rowChunk.map((row) => row.rowNumber));
+      logToFile(
+        `Marked ${getGameLabel(gameType)} code chunk as sent: ${rowChunk.map((row) => row.code).join(', ')}`,
+      );
+    }
+
+    postedRows.push(...rowChunk);
+
+    try {
+      await sendCodesToSubscribers(client, messageData, { gameType, logToFile });
+    } catch (error) {
+      logToFile(`Subscriber DM delivery failed after channel post (${getGameLabel(gameType)}): ${error.message}`, 'ERROR');
+    }
+  }
+
+  return postedRows;
+}
+
+async function prepareRowsForPublication(gameType, rows, logToFile = () => {}) {
+  return prepareRowsForPublicationByGame(gameType, rows, logToFile);
 }
 
 export async function sendComponentMessage(target, messageData) {
@@ -46,14 +128,22 @@ export async function sendCodesToSubscribers(
   client,
   messageData,
   {
+    gameType = null,
     delayMs = botConfig.subscriberDmDelayMs,
     logToFile = () => {},
   } = {},
 ) {
   const subscribers = await listSubscriberRows();
   const deliveryResults = [];
+  let eligibleCount = 0;
 
   for (const subscriber of subscribers) {
+    if (!getSubscriberNotificationFlag(subscriber, gameType)) {
+      continue;
+    }
+
+    eligibleCount += 1;
+
     try {
       const user = await client.users.fetch(subscriber.userId);
       await sendComponentMessage(user, messageData);
@@ -71,6 +161,18 @@ export async function sendCodesToSubscribers(
   if (deliveryResults.length > 0) {
     await updateSubscriberDeliveryStatuses(deliveryResults);
   }
+
+  const delivered = deliveryResults.filter((result) => result.success).length;
+  const failed = deliveryResults.length - delivered;
+
+  return {
+    notificationsEnabled: true,
+    subscribersTotal: subscribers.length,
+    eligible: eligibleCount,
+    delivered,
+    failed,
+    skipped: subscribers.length - eligibleCount,
+  };
 }
 
 export async function publishCodeSubmission(
@@ -78,16 +180,18 @@ export async function publishCodeSubmission(
   submission,
   {
     logToFile = () => {},
+    promoLogToFile = logToFile,
   } = {},
 ) {
   const importFn = getGameImportFn(submission.game);
   const getPendingFn = getPendingCodesFn(submission.game);
   const markSentFn = getMarkCodesSentFn(submission.game);
+  const deleteCodesFn = getDeleteCodesFn(submission.game);
   const channelId = getGameChannelId(submission.game);
   const payload = buildCodesPayload(submission.codes.map((code) => code.Code).join('\n'));
 
-  await importFn(payload, {
-    source: submission.source || `manual:${submission.submitterUsername || submission.submitterTag || submission.submitterId}`,
+  const importedCodes = await importFn(payload, {
+    source: submission.source || buildUserSource(submission.submitterUsername || submission.submitterTag || submission.submitterId),
   });
 
   const pendingRows = await getPendingFn();
@@ -96,29 +200,40 @@ export async function publishCodeSubmission(
   ));
 
   if (matchedRows.length === 0) {
-    return;
+    return {
+      importedCodes,
+      matchedRows: [],
+      postedRows: [],
+    };
   }
 
-  const codeChunks = chunkArray(
-    matchedRows.map((row) => new CONSTS.PromoCodeInfo(row.code, row.description)),
-    botConfig.maxCodesPerMessage,
-  );
-  const channel = await client.channels.fetch(channelId);
+  const {
+    rowsToPost,
+    rowNumbersToDelete,
+  } = await prepareRowsForPublication(submission.game, matchedRows, promoLogToFile);
 
-  for (const codeChunk of codeChunks) {
-    const messageData = await EmbedFromCodes(codeChunk, submission.game);
+  if (rowNumbersToDelete.length > 0) {
+    await deleteCodesFn(rowNumbersToDelete);
+  }
 
-    if (channel) {
-      await sendComponentMessage(channel, messageData);
-    }
-
-    await sendCodesToSubscribers(client, messageData, {
-      delayMs: botConfig.subscriberDmDelayMs,
+  let postedRows = [];
+  if (rowsToPost.length > 0) {
+    postedRows = await publishRowsToTargets(client, rowsToPost, submission.game, channelId, {
       logToFile,
+      markSentFn,
+    });
+    await autoRedeemPendingCodes({
+      gameType: submission.game,
+      rows: postedRows,
+      logToFile: promoLogToFile,
     });
   }
 
-  await markSentFn(matchedRows.map((row) => row.rowNumber));
+  return {
+    importedCodes,
+    matchedRows,
+    postedRows,
+  };
 }
 
 export async function processGameCodes(
@@ -132,6 +247,7 @@ export async function processGameCodes(
   },
   {
     logToFile = () => {},
+    promoLogToFile = logToFile,
   } = {},
 ) {
   try {
@@ -144,24 +260,59 @@ export async function processGameCodes(
       return;
     }
 
-    const codeChunks = chunkArray(
-      pendingRows.map((row) => new CONSTS.PromoCodeInfo(row.code, row.description)),
-      botConfig.maxCodesPerMessage,
-    );
-    const channel = await client.channels.fetch(channelId);
+    const deleteCodesFn = getDeleteCodesFn(gameType);
+    const {
+      rowsToPost,
+      rowNumbersToDelete,
+    } = await prepareRowsForPublication(gameType, pendingRows, promoLogToFile);
 
-    for (const codeChunk of codeChunks) {
-      const messageData = await EmbedFromCodes(codeChunk, gameType);
-
-      if (channel) {
-        await sendComponentMessage(channel, messageData);
-      }
-
-      await sendCodesToSubscribers(client, messageData, { logToFile });
+    if (rowNumbersToDelete.length > 0) {
+      await deleteCodesFn(rowNumbersToDelete);
     }
 
-    await markSentFn(pendingRows.map((row) => row.rowNumber));
+    if (rowsToPost.length > 0) {
+      const postedRows = await publishRowsToTargets(client, rowsToPost, gameType, channelId, {
+        logToFile,
+        markSentFn,
+      });
+      await autoRedeemPendingCodes({
+        gameType,
+        rows: postedRows,
+        logToFile: promoLogToFile,
+      });
+    }
   } catch (error) {
     logToFile(`Game codes processing error (${gameType}): ${error.message}`, 'ERROR');
   }
+}
+
+export async function validateManualSubmissionCodes(game, codes, logToFile = () => {}) {
+  const acceptedCodes = [];
+  const rejectedCodes = [];
+
+  for (const code of codes) {
+    try {
+      const validation = await validateCodeWithPrimaryAccount(game, code.Code, logToFile);
+      if (validation.isLive) {
+        acceptedCodes.push(code);
+      } else {
+        rejectedCodes.push({
+          code: code.Code,
+          classification: validation.classification,
+          text: validation.text,
+        });
+      }
+    } catch (error) {
+      rejectedCodes.push({
+        code: code.Code,
+        classification: 'error',
+        text: error.message,
+      });
+    }
+  }
+
+  return {
+    acceptedCodes,
+    rejectedCodes,
+  };
 }

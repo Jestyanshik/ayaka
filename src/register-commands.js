@@ -25,21 +25,75 @@ const commands = [
   },
   {
     name: 'subscribe',
-    description: 'Подписаться или отписаться от уведомлений о новых промокодах.',
+    description: 'Configure your promo code subscription settings.',
+    options: [
+      {
+        name: 'code_notifications_gi',
+        description: 'Enable Genshin Impact promo code notifications.',
+        type: ApplicationCommandOptionType.Boolean,
+      },
+      {
+        name: 'code_notifications_hsr',
+        description: 'Enable Honkai: Star Rail promo code notifications.',
+        type: ApplicationCommandOptionType.Boolean,
+      },
+      {
+        name: 'code_notifications_zzz',
+        description: 'Enable Zenless Zone Zero promo code notifications.',
+        type: ApplicationCommandOptionType.Boolean,
+      },
+      {
+        name: 'auto_check_in',
+        description: 'Enable auto check-in.',
+        type: ApplicationCommandOptionType.Boolean,
+      },
+      {
+        name: 'auto_code_redemption',
+        description: 'Enable automatic code redemption.',
+        type: ApplicationCommandOptionType.Boolean,
+      },
+    ],
   },
   {
     name: 'redeem-connect',
     description: 'Connect your HoYoverse account for auto-redeem.',
     options: [
       {
-        name: 'account-id',
-        description: 'Short alias for this redeem account.',
+        name: 'server',
+        description: 'Choose the account server/region.',
         type: ApplicationCommandOptionType.String,
         required: true,
+        choices: [
+          { name: 'Europe', value: 'europe' },
+          { name: 'America', value: 'america' },
+          { name: 'Asia', value: 'asia' },
+          { name: 'TW, HK, MO', value: 'tw_hk_mo' },
+        ],
       },
       {
+        name: 'genshin',
+        description: 'Enable Genshin Impact for this account.',
+        type: ApplicationCommandOptionType.Boolean,
+      },
+      {
+        name: 'hsr',
+        description: 'Enable Honkai: Star Rail for this account.',
+        type: ApplicationCommandOptionType.Boolean,
+      },
+      {
+        name: 'zzz',
+        description: 'Enable Zenless Zone Zero for this account.',
+        type: ApplicationCommandOptionType.Boolean,
+      },
+    ],
+  },
+  {
+    name: 'current_codes',
+    description: 'Show currently active promo codes for the selected game.',
+    options: [
+      {
         name: 'game',
-        description: 'Choose the game for this redeem session.',
+        description: 'Choose the game.',
         type: ApplicationCommandOptionType.String,
         required: true,
         choices: [
@@ -71,54 +125,6 @@ const commands = [
       },
     ],
   },
-  {
-    name: 'qwen3tts',
-    description: 'Генерация озвучки через Qwen3 TTS.',
-    options: [
-      {
-        name: 'language',
-        description: 'Выберите язык озвучки.',
-        type: ApplicationCommandOptionType.String,
-        required: true,
-        choices: [
-          { name: 'Русский', value: 'ru' },
-          { name: 'English', value: 'en' },
-          { name: 'Français', value: 'fr' },
-        ],
-      },
-      {
-        name: 'voice',
-        description: 'Выберите голос для озвучки.',
-        type: ApplicationCommandOptionType.String,
-        required: true,
-        choices: [
-          { name: 'Cherry / иЉЉж‚¦', value: 'Cherry / иЉЉж‚¦' },
-          { name: 'Ethan / ж™Ёз…¦', value: 'Ethan / ж™Ёз…¦' },
-          { name: 'Jennifer / и©№е¦®еј—', value: 'Jennifer / и©№е¦®еј—' },
-          { name: 'Ryan / з”њиЊ¶', value: 'Ryan / з”њиЊ¶' },
-          { name: 'Katerina / еЌЎжЌ·зђіеЁњ', value: 'Katerina / еЌЎжЌ·зђіеЁњ' },
-          { name: 'Nofish / дёЌеђѓй±ј', value: 'Nofish / дёЌеђѓй±ј' },
-          { name: 'Elias / еўЁи®Іеё€', value: 'Elias / еўЁи®Іеё€' },
-          { name: 'Li / еЌ—дє¬-иЂЃжќЋ', value: 'Li / еЌ—дє¬-иЂЃжќЋ' },
-          { name: 'Marcus / й™•иҐї-з§¦е·ќ', value: 'Marcus / й™•иҐї-з§¦е·ќ' },
-          { name: 'Roy / й—ЅеЌ—-йїжќ°', value: 'Roy / й—ЅеЌ—-йїжќ°' },
-          { name: 'Peter / е¤©жґҐ-жќЋеЅјеѕ—', value: 'Peter / е¤©жґҐ-жќЋеЅјеѕ—' },
-          { name: 'Eric / е››е·ќ-зЁ‹е·ќ', value: 'Eric / е››е·ќ-зЁ‹е·ќ' },
-          { name: 'Rocky / зІ¤иЇ­-йїејє', value: 'Rocky / зІ¤иЇ­-йїејє' },
-          { name: 'Kiki / зІ¤иЇ­-йїжё…', value: 'Kiki / зІ¤иЇ­-йїжё…' },
-          { name: 'Sunny / е››е·ќ-ж™ґе„ї', value: 'Sunny / е››е·ќ-ж™ґе„ї' },
-          { name: 'Jada / дёЉжµ·-йїзЏЌ', value: 'Jada / дёЉжµ·-йїзЏЌ' },
-          { name: 'Dylan / еЊ—дє¬-ж™“дёњ', value: 'Dylan / еЊ—дє¬-ж™“дёњ' },
-        ],
-      },
-      {
-        name: 'text',
-        description: 'Введите текст для озвучки.',
-        type: ApplicationCommandOptionType.String,
-        required: true,
-      },
-    ],
-  },
 ];
 
 const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
@@ -140,3 +146,4 @@ const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
     console.log(`There was an error: ${error}`);
   }
 })();
+

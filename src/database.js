@@ -3,6 +3,7 @@ import path from 'node:path';
 import { google } from 'googleapis';
 import { EMBED_LIMIT } from './consts.js';
 import { files, googleSheetsConfig } from './config.js';
+import { getRedeemGame } from './redeemer/constants.js';
 
 const SHEET_NAMES = {
   Genshin_Impact_Codes: 'genshin_codes',
@@ -12,9 +13,21 @@ const SHEET_NAMES = {
   RedeemerAccounts: 'redeemer_accounts',
 };
 const SHEET_HEADERS = {
-  codes: [['Code', 'Contents', 'AddedAt', 'Sent', 'SentAt', 'Source']],
-  subscribers: [['Username', 'UserId', 'AddedAt', 'LastDeliveredAt', 'DeliveryStatus', 'FailuresCount']],
-  redeemerAccounts: [['AccountId', 'OwnerUserId', 'OwnerUserTag', 'Label', 'Games', 'SessionStateEnc', 'CreatedAt', 'UpdatedAt', 'LastLoginAt']],
+  codes: [['Code', 'Contents', 'AddedAt', 'Sent', 'SentAt', 'Source', 'Active', 'Redeem status', 'Checked at']],
+  subscribers: [[
+    'Username',
+    'UserId',
+    'Code_Notifications_GI',
+    'Code_Notifications_HSR',
+    'Code_Notifications_ZZZ',
+    'Auto_Check_In',
+    'Auto_Code_Redemption',
+    'AddedAt',
+    'LastDeliveredAt',
+    'DeliveryStatus',
+    'FailuresCount',
+  ]],
+  redeemerAccounts: [['Discord username', 'Discord id', 'HoYoverse account name', 'Game', 'Server', 'Cookies', 'Added at', 'Last login']],
 };
 
 let sheetsClientPromise;
@@ -39,11 +52,18 @@ function parsePromoCodes(data) {
     .map((line) => {
       const [code, ...descriptionParts] = line.split('+');
       return {
-        code: code?.trim(),
+        code: normalizePromoCodeToken(code),
         description: descriptionParts.join('+').trim() || '',
       };
     })
     .filter(({ code }) => Boolean(code));
+}
+
+function normalizePromoCodeToken(value) {
+  return String(value || '')
+    .replace(/[\u200B-\u200D\uFEFF\u00A0]/gu, '')
+    .trim()
+    .toUpperCase();
 }
 
 function formatAddedAt(date = new Date()) {
@@ -72,11 +92,18 @@ function parseFailuresCount(value) {
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
-function parseGamesList(value) {
-  return String(value || '')
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean);
+function normalizeBooleanCellValue(value, fallback = 'FALSE') {
+  const normalized = String(value ?? '').trim().toUpperCase();
+  if (normalized === 'TRUE' || normalized === 'FALSE') {
+    return normalized;
+  }
+
+  return fallback;
+}
+
+function booleanCellToPrimitive(value, fallback = true) {
+  const normalized = normalizeBooleanCellValue(value, fallback ? 'TRUE' : 'FALSE');
+  return normalized === 'TRUE';
 }
 
 function getDescriptionScore(description) {
@@ -97,6 +124,61 @@ function getDescriptionScore(description) {
   }
 
   return 3;
+}
+
+function isSuspiciousCodeDescription(description) {
+  const normalized = String(description || '').trim();
+  if (!normalized) {
+    return false;
+  }
+
+  const lowered = normalized.toLowerCase();
+  const suspiciousFragments = [
+    'parseint(',
+    'includes(',
+    'appendchild',
+    'childnodes',
+    'contentsunwrap',
+    'copyright',
+    'function(',
+    '=>',
+    '</',
+    '&&',
+    '||',
+    '?>',
+  ];
+
+  if (suspiciousFragments.some((fragment) => lowered.includes(fragment))) {
+    return true;
+  }
+
+  if (/[<>{}\[\]\\]|==|===|!==/u.test(normalized)) {
+    return true;
+  }
+
+  if (normalized.length > 120 && (normalized.match(/,/gu) || []).length === 0) {
+    return true;
+  }
+
+  const compact = normalized.replace(/\s+/gu, '');
+  if (compact.length > 80 && !/\d/u.test(normalized) && normalized.indexOf(',') === -1) {
+    return true;
+  }
+
+  const lowValueLabels = new Set([
+    'zzz.gg',
+    'seria moe',
+    'gamingonphone',
+    'beebom',
+    'arca live',
+    'dexerto',
+    'gamespot',
+    'game zoom',
+    'fandom',
+    'copy',
+  ]);
+
+  return lowValueLabels.has(lowered);
 }
 
 function sleep(ms) {
@@ -255,7 +337,11 @@ async function ensureSheetExists(sheets, spreadsheetId, sheetTitle) {
     : sheetTitle === SHEET_NAMES.RedeemerAccounts
       ? SHEET_HEADERS.redeemerAccounts
       : SHEET_HEADERS.codes;
-  const lastColumn = sheetTitle === SHEET_NAMES.RedeemerAccounts ? 'I' : 'F';
+  const lastColumn = sheetTitle === SHEET_NAMES.RedeemerAccounts
+    ? 'H'
+    : sheetTitle === SHEET_NAMES.Subscribers
+      ? 'K'
+      : 'I';
   const range = `${sheetTitle}!A1:${lastColumn}1`;
   const headerResponse = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
@@ -280,6 +366,10 @@ async function ensureSheetExists(sheets, spreadsheetId, sheetTitle) {
       }),
       { label: `Write headers for ${sheetTitle}` },
     );
+  }
+
+  if (sheetTitle === SHEET_NAMES.Subscribers) {
+    await ensureSubscriberCheckboxColumns(sheets, spreadsheetId);
   }
 }
 
@@ -366,7 +456,7 @@ async function getExistingCodes(sheets, spreadsheetId, sheetTitle) {
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${sheetTitle}!A2:F`,
+      range: `${sheetTitle}!A2:I`,
     }),
     { label: `Read existing codes from ${sheetTitle}` },
   );
@@ -376,12 +466,15 @@ async function getExistingCodes(sheets, spreadsheetId, sheetTitle) {
     rows
       .map((row, index) => ({
         rowNumber: index + 2,
-        code: row[0]?.trim(),
+        code: normalizePromoCodeToken(row[0]),
         description: row[1]?.trim() || '',
         addedAt: row[2]?.trim() || '',
         sentRaw: row[3],
         sentAt: row[4]?.trim() || '',
         source: row[5]?.trim() || '',
+        active: row[6]?.trim() || '',
+        redeemStatus: row[7]?.trim() || '',
+        checkedAt: row[8]?.trim() || '',
       }))
       .filter((row) => row.code)
       .map((row) => [row.code, row]),
@@ -389,10 +482,10 @@ async function getExistingCodes(sheets, spreadsheetId, sheetTitle) {
 }
 
 async function appendCodes(sheets, spreadsheetId, sheetTitle, rows) {
-  await runGoogleRequest(
+  const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.append({
       spreadsheetId,
-      range: `${sheetTitle}!A:F`,
+      range: `${sheetTitle}!A:I`,
       valueInputOption: 'RAW',
       insertDataOption: 'INSERT_ROWS',
       requestBody: {
@@ -401,6 +494,18 @@ async function appendCodes(sheets, spreadsheetId, sheetTitle, rows) {
     }),
     { label: `Append codes to ${sheetTitle}` },
   );
+
+  const rowNumbers = parseUpdatedRowNumbers(response.data.updates?.updatedRange || '');
+  if (rowNumbers.length > 0) {
+    await formatBooleanColumnCells(
+      sheets,
+      spreadsheetId,
+      sheetTitle,
+      rowNumbers.map((rowNumber) => ({ rowNumber, value: 'FALSE' })),
+      3,
+      'sent status',
+    );
+  }
 }
 
 async function updateCodeDescriptions(sheets, spreadsheetId, sheetTitle, updates) {
@@ -442,23 +547,297 @@ async function getPendingCodes(sheets, spreadsheetId, sheetTitle) {
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${sheetTitle}!A2:F`,
+      range: `${sheetTitle}!A2:I`,
     }),
     { label: `Read pending codes from ${sheetTitle}` },
   );
 
   const rows = response.data.values ?? [];
-  return rows
+  const finalizedStatuses = new Set([
+    'expired',
+    'invalid',
+    'unusable',
+    'max_usage_reached',
+  ]);
+
+  const normalizedRows = rows
     .map((row, index) => ({
       rowNumber: index + 2,
-      code: row[0]?.trim(),
+      code: normalizePromoCodeToken(row[0]),
       description: row[1]?.trim() || '',
       addedAt: row[2]?.trim() || '',
       sent: String(row[3] ?? '').toLowerCase() === 'true',
       sentAt: row[4]?.trim() || '',
       source: row[5]?.trim() || '',
+      active: row[6]?.trim() || '',
+      redeemStatus: row[7]?.trim() || '',
+      checkedAt: row[8]?.trim() || '',
     }))
-    .filter((row) => row.code && !row.sent);
+    .filter((row) => Boolean(row.code));
+
+  const sentCodes = new Set(
+    normalizedRows
+      .filter((row) => row.sent)
+      .map((row) => row.code),
+  );
+  const dedupedPendingRows = new Map();
+
+  for (const row of normalizedRows) {
+    if (row.sent || sentCodes.has(row.code)) {
+      continue;
+    }
+
+    const normalizedStatus = String(row.redeemStatus || '').trim().toLowerCase();
+    if (finalizedStatuses.has(normalizedStatus)) {
+      continue;
+    }
+
+    dedupedPendingRows.set(row.code, row);
+  }
+
+  return [...dedupedPendingRows.values()];
+}
+
+async function cleanSuspiciousCodeDescriptionsInSheet(sheetTitle) {
+  const { sheets, spreadsheetId } = await ensureSheetsReady();
+  const response = await runGoogleRequest(
+    () => sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: `${sheetTitle}!A2:I`,
+    }),
+    { label: `Read codes for description cleanup from ${sheetTitle}` },
+  );
+
+  const rows = response.data.values ?? [];
+  const updates = rows
+    .map((row, index) => ({
+      rowNumber: index + 2,
+      code: normalizePromoCodeToken(row[0]),
+      description: row[1]?.trim() || '',
+    }))
+    .filter((row) => row.code && isSuspiciousCodeDescription(row.description))
+    .map((row) => ({
+      rowNumber: row.rowNumber,
+      description: '',
+    }));
+
+  if (updates.length === 0) {
+    return 0;
+  }
+
+  await updateCodeDescriptions(sheets, spreadsheetId, sheetTitle, updates);
+  return updates.length;
+}
+
+async function cleanSuspiciousCodeDescriptions() {
+  const [genshin, hsr, zzz] = await Promise.all([
+    cleanSuspiciousCodeDescriptionsInSheet(SHEET_NAMES.Genshin_Impact_Codes),
+    cleanSuspiciousCodeDescriptionsInSheet(SHEET_NAMES.Honkai_Star_Rail_Codes),
+    cleanSuspiciousCodeDescriptionsInSheet(SHEET_NAMES.Zenless_Zone_Zero_Codes),
+  ]);
+
+  return {
+    genshin,
+    hsr,
+    zzz,
+    total: genshin + hsr + zzz,
+  };
+}
+
+function buildBooleanCellFormat(value) {
+  const normalized = String(value || '').trim().toUpperCase();
+
+  if (normalized === 'TRUE') {
+    return {
+      backgroundColor: {
+        red: 0.80,
+        green: 0.94,
+        blue: 0.84,
+      },
+      textFormat: {
+        foregroundColor: {
+          red: 0.11,
+          green: 0.37,
+          blue: 0.13,
+        },
+        bold: true,
+      },
+    };
+  }
+
+  if (normalized === 'FALSE') {
+    return {
+      backgroundColor: {
+        red: 0.98,
+        green: 0.83,
+        blue: 0.83,
+      },
+      textFormat: {
+        foregroundColor: {
+          red: 0.65,
+          green: 0.12,
+          blue: 0.09,
+        },
+        bold: true,
+      },
+    };
+  }
+
+  return {
+    backgroundColor: {
+      red: 1,
+      green: 1,
+      blue: 1,
+    },
+    textFormat: {
+      foregroundColor: {
+        red: 0,
+        green: 0,
+        blue: 0,
+      },
+      bold: false,
+    },
+  };
+}
+
+async function getSheetMetadata(sheets, spreadsheetId, sheetTitle) {
+  const spreadsheet = await runGoogleRequest(
+    () => sheets.spreadsheets.get({ spreadsheetId }),
+    { label: `Load spreadsheet metadata for ${sheetTitle}` },
+  );
+  const sheet = (spreadsheet.data.sheets ?? []).find(
+    (item) => item.properties?.title === sheetTitle,
+  );
+
+  if (!sheet?.properties?.sheetId && sheet?.properties?.sheetId !== 0) {
+    throw new Error(`Sheet is missing: ${sheetTitle}`);
+  }
+
+  return sheet;
+}
+
+async function ensureSubscriberCheckboxColumns(sheets, spreadsheetId) {
+  const sheet = await getSheetMetadata(sheets, spreadsheetId, SHEET_NAMES.Subscribers);
+  await runGoogleRequest(
+    () => sheets.spreadsheets.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        requests: [
+          {
+            repeatCell: {
+              range: {
+                sheetId: sheet.properties.sheetId,
+                startRowIndex: 1,
+                startColumnIndex: 2,
+                endColumnIndex: 7,
+              },
+              cell: {
+                dataValidation: {
+                  condition: {
+                    type: 'BOOLEAN',
+                  },
+                  strict: true,
+                  showCustomUi: true,
+                },
+              },
+              fields: 'dataValidation',
+            },
+          },
+        ],
+      },
+    }),
+    { label: 'Ensure subscriber checkbox columns' },
+  );
+}
+
+async function formatBooleanColumnCells(sheets, spreadsheetId, sheetTitle, updates, columnIndex, label) {
+  if (!updates.length) {
+    return;
+  }
+
+  const sheet = await getSheetMetadata(sheets, spreadsheetId, sheetTitle);
+  await runGoogleRequest(
+    () => sheets.spreadsheets.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        requests: updates.map(({ rowNumber, value }) => ({
+          repeatCell: {
+            range: {
+              sheetId: sheet.properties.sheetId,
+              startRowIndex: rowNumber - 1,
+              endRowIndex: rowNumber,
+              startColumnIndex: columnIndex,
+              endColumnIndex: columnIndex + 1,
+            },
+            cell: {
+              userEnteredFormat: buildBooleanCellFormat(value),
+            },
+            fields: 'userEnteredFormat(backgroundColor,textFormat.foregroundColor,textFormat.bold)',
+          },
+        })),
+      },
+    }),
+    { label: `Format ${label} cells in ${sheetTitle}` },
+  );
+}
+
+function parseUpdatedRowNumbers(updatedRange = '') {
+  const match = String(updatedRange).match(/![A-Z]+(?<start>\d+):[A-Z]+(?<end>\d+)$/u);
+  if (!match?.groups) {
+    return [];
+  }
+
+  const start = Number.parseInt(match.groups.start, 10);
+  const end = Number.parseInt(match.groups.end, 10);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) {
+    return [];
+  }
+
+  return Array.from({ length: end - start + 1 }, (_, index) => start + index);
+}
+
+async function updatePromoCodeValidation(sheetTitle, updates) {
+  if (updates.length === 0) {
+    return;
+  }
+
+  const { sheets, spreadsheetId } = await ensureSheetsReady();
+  await runGoogleRequest(
+    () => sheets.spreadsheets.values.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        valueInputOption: 'RAW',
+        data: updates.flatMap(({
+          rowNumber,
+          active,
+          redeemStatus,
+          checkedAt,
+        }) => ([
+          {
+            range: `${sheetTitle}!G${rowNumber}`,
+            values: [[active]],
+          },
+          {
+            range: `${sheetTitle}!H${rowNumber}`,
+            values: [[redeemStatus]],
+          },
+          {
+            range: `${sheetTitle}!I${rowNumber}`,
+            values: [[checkedAt]],
+          },
+        ])),
+      },
+    }),
+    { label: `Update promo code validation in ${sheetTitle}` },
+  );
+  await formatBooleanColumnCells(
+    sheets,
+    spreadsheetId,
+    sheetTitle,
+    updates.map(({ rowNumber, active }) => ({ rowNumber, value: active })),
+    6,
+    'active status',
+  );
 }
 
 async function markCodesAsSent(sheets, spreadsheetId, sheetTitle, rowNumbers) {
@@ -486,6 +865,15 @@ async function markCodesAsSent(sheets, spreadsheetId, sheetTitle, rowNumbers) {
       },
     }),
     { label: `Mark codes as sent in ${sheetTitle}` },
+  );
+
+  await formatBooleanColumnCells(
+    sheets,
+    spreadsheetId,
+    sheetTitle,
+    rowNumbers.map((rowNumber) => ({ rowNumber, value: 'TRUE' })),
+    3,
+    'sent status',
   );
 }
 
@@ -555,7 +943,7 @@ async function importCodes(sheetTitle, data, { source = 'parser' } = {}) {
     sheets,
     spreadsheetId,
     sheetTitle,
-    newCodes.map(({ code, description, addedAt, source: rowSource }) => [code, description, addedAt, 'false', '', rowSource]),
+    newCodes.map(({ code, description, addedAt, source: rowSource }) => [code, description, addedAt, 'false', '', rowSource, '', '', '']),
   );
 
   return newCodes.map(({ code }) => code);
@@ -570,9 +958,144 @@ async function getPendingPromoCodes(sheetTitle) {
   return getPendingCodes(sheets, spreadsheetId, sheetTitle);
 }
 
+async function getRevalidationPromoCodes(sheetTitle) {
+  const { sheets, spreadsheetId } = await ensureSheetsReady();
+  const response = await runGoogleRequest(
+    () => sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: `${sheetTitle}!A2:I`,
+    }),
+    { label: `Read codes for revalidation from ${sheetTitle}` },
+  );
+
+  const rows = response.data.values ?? [];
+  return rows
+    .map((row, index) => ({
+      rowNumber: index + 2,
+      code: normalizePromoCodeToken(row[0]),
+      description: row[1]?.trim() || '',
+      addedAt: row[2]?.trim() || '',
+      sent: String(row[3] ?? '').toLowerCase() === 'true',
+      sentAt: row[4]?.trim() || '',
+      source: row[5]?.trim() || '',
+      active: row[6]?.trim() || '',
+      redeemStatus: row[7]?.trim() || '',
+      checkedAt: row[8]?.trim() || '',
+    }))
+    .filter((row) => (
+      row.code
+      && (
+        String(row.active).toUpperCase() === 'TRUE'
+        || new Set(['', 'unknown', 'cooldown', 'error', 'not_authenticated', 'character_required']).has(
+          String(row.redeemStatus || '').trim().toLowerCase(),
+        )
+      )
+    ));
+}
+
+async function getCurrentActivePromoCodes(sheetTitle) {
+  const { sheets, spreadsheetId } = await ensureSheetsReady();
+  const response = await runGoogleRequest(
+    () => sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: `${sheetTitle}!A2:I`,
+    }),
+    { label: `Read active codes from ${sheetTitle}` },
+  );
+
+  const rows = response.data.values ?? [];
+  return rows
+    .map((row, index) => ({
+      rowNumber: index + 2,
+      code: normalizePromoCodeToken(row[0]),
+      description: row[1]?.trim() || '',
+      addedAt: row[2]?.trim() || '',
+      sent: String(row[3] ?? '').toLowerCase() === 'true',
+      sentAt: row[4]?.trim() || '',
+      source: row[5]?.trim() || '',
+      active: row[6]?.trim() || '',
+      redeemStatus: row[7]?.trim() || '',
+      checkedAt: row[8]?.trim() || '',
+    }))
+    .filter((row) => row.code && String(row.active).trim().toUpperCase() === 'TRUE');
+}
+
+async function refreshPromoCodeBooleanFormatting(sheetTitle) {
+  const { sheets, spreadsheetId } = await ensureSheetsReady();
+  const response = await runGoogleRequest(
+    () => sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: `${sheetTitle}!A2:I`,
+    }),
+    { label: `Read rows for boolean formatting in ${sheetTitle}` },
+  );
+
+  const rows = response.data.values ?? [];
+  const sentUpdates = rows.map((row, index) => ({
+    rowNumber: index + 2,
+    value: String(row[3] ?? '').trim().toLowerCase() === 'true' ? 'TRUE' : 'FALSE',
+  }));
+  const activeUpdates = rows.map((row, index) => ({
+    rowNumber: index + 2,
+    value: row[6]?.trim() || '',
+  }));
+
+  await formatBooleanColumnCells(sheets, spreadsheetId, sheetTitle, sentUpdates, 3, 'sent status');
+  await formatBooleanColumnCells(sheets, spreadsheetId, sheetTitle, activeUpdates, 6, 'active status');
+}
+
+async function refreshAllPromoCodeBooleanFormatting() {
+  await refreshPromoCodeBooleanFormatting(SHEET_NAMES.Genshin_Impact_Codes);
+  await refreshPromoCodeBooleanFormatting(SHEET_NAMES.Honkai_Star_Rail_Codes);
+  await refreshPromoCodeBooleanFormatting(SHEET_NAMES.Zenless_Zone_Zero_Codes);
+}
+
 async function markPromoCodesSent(sheetTitle, rowNumbers) {
   const { sheets, spreadsheetId } = await ensureSheetsReady();
   return markCodesAsSent(sheets, spreadsheetId, sheetTitle, rowNumbers);
+}
+
+async function deletePromoCodeRows(sheetTitle, rowNumbers) {
+  if (!rowNumbers.length) {
+    return;
+  }
+
+  const { sheets, spreadsheetId } = await ensureSheetsReady();
+  const spreadsheet = await runGoogleRequest(
+    () => sheets.spreadsheets.get({ spreadsheetId }),
+    { label: `Load spreadsheet metadata for deleting rows in ${sheetTitle}` },
+  );
+  const sheet = (spreadsheet.data.sheets ?? []).find(
+    (item) => item.properties?.title === sheetTitle,
+  );
+
+  if (!sheet?.properties?.sheetId && sheet?.properties?.sheetId !== 0) {
+    throw new Error(`Sheet is missing: ${sheetTitle}`);
+  }
+
+  const sortedRowNumbers = [...new Set(rowNumbers)].sort((left, right) => right - left);
+  for (const rowNumber of sortedRowNumbers) {
+    await runGoogleRequest(
+      () => sheets.spreadsheets.batchUpdate({
+        spreadsheetId,
+        requestBody: {
+          requests: [
+            {
+              deleteDimension: {
+                range: {
+                  sheetId: sheet.properties.sheetId,
+                  dimension: 'ROWS',
+                  startIndex: rowNumber - 1,
+                  endIndex: rowNumber,
+                },
+              },
+            },
+          ],
+        },
+      }),
+      { label: `Delete row ${rowNumber} from ${sheetTitle}` },
+    );
+  }
 }
 
 async function listSubscribersFromSheet() {
@@ -580,7 +1103,7 @@ async function listSubscribersFromSheet() {
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${SHEET_NAMES.Subscribers}!A2:F`,
+      range: `${SHEET_NAMES.Subscribers}!A2:K`,
     }),
     { label: 'Read subscribers list' },
   ).catch(() => ({ data: {} }));
@@ -588,6 +1111,10 @@ async function listSubscribersFromSheet() {
   const rows = response.data.values ?? [];
   return rows
     .map((row) => {
+      if (row.length >= 9) {
+        return row[1]?.trim();
+      }
+
       if (row.length >= 3) {
         return row[1]?.trim();
       }
@@ -606,7 +1133,7 @@ async function getSubscriberRows() {
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${SHEET_NAMES.Subscribers}!A2:F`,
+      range: `${SHEET_NAMES.Subscribers}!A2:K`,
     }),
     { label: 'Read subscriber rows' },
   ).catch(() => ({ data: {} }));
@@ -617,26 +1144,76 @@ async function getSubscriberRows() {
     spreadsheetId,
     rows: rows.map((row, index) => ({
       rowNumber: index + 2,
-      username: (row.length >= 3 ? row[0] : '')?.trim() || '',
+      username: (row.length >= 11 || row.length >= 9 || row.length >= 3 ? row[0] : '')?.trim() || '',
       userId: (
-        row.length >= 3
+        row.length >= 11
+          ? row[1]
+          : row.length >= 9
+          ? row[1]
+          : row.length >= 3
           ? row[1]
           : (row.length === 2 && isLikelyDiscordUserId(row[0]) && isLikelyAddedAt(row[1]) ? row[0] : '')
       )?.trim(),
+      codeNotificationsGI: row.length >= 11
+        ? normalizeBooleanCellValue(row[2], 'TRUE') === 'TRUE'
+        : row.length >= 9
+          ? normalizeBooleanCellValue(row[2], 'TRUE') === 'TRUE'
+          : true,
+      codeNotificationsHSR: row.length >= 11
+        ? normalizeBooleanCellValue(row[3], 'TRUE') === 'TRUE'
+        : row.length >= 9
+          ? normalizeBooleanCellValue(row[2], 'TRUE') === 'TRUE'
+          : true,
+      codeNotificationsZZZ: row.length >= 11
+        ? normalizeBooleanCellValue(row[4], 'TRUE') === 'TRUE'
+        : row.length >= 9
+          ? normalizeBooleanCellValue(row[2], 'TRUE') === 'TRUE'
+          : true,
+      codeNotifications: row.length >= 11
+        ? (
+          normalizeBooleanCellValue(row[2], 'TRUE') === 'TRUE'
+          || normalizeBooleanCellValue(row[3], 'TRUE') === 'TRUE'
+          || normalizeBooleanCellValue(row[4], 'TRUE') === 'TRUE'
+        )
+        : row.length >= 9
+          ? normalizeBooleanCellValue(row[2], 'TRUE') === 'TRUE'
+          : true,
+      autoCheckIn: row.length >= 11
+        ? normalizeBooleanCellValue(row[5], 'TRUE') === 'TRUE'
+        : row.length >= 9
+          ? normalizeBooleanCellValue(row[3], 'TRUE') === 'TRUE'
+          : true,
+      autoCodeRedemption: row.length >= 11
+        ? normalizeBooleanCellValue(row[6], 'TRUE') === 'TRUE'
+        : row.length >= 9
+          ? normalizeBooleanCellValue(row[4], 'TRUE') === 'TRUE'
+          : true,
       addedAt: (
-        row.length >= 3
+        row.length >= 11
+          ? row[7]
+          : row.length >= 9
+          ? row[5]
+          : row.length >= 3
           ? row[2]
           : (row.length === 2 && isLikelyDiscordUserId(row[0]) && isLikelyAddedAt(row[1]) ? row[1] : '')
       )?.trim() || '',
-      lastDeliveredAt: row.length >= 4 ? row[3]?.trim() || '' : '',
-      deliveryStatus: row.length >= 5 ? row[4]?.trim() || '' : '',
-      failuresCount: row.length >= 6 ? parseFailuresCount(row[5]) : 0,
+      lastDeliveredAt: row.length >= 11 ? row[8]?.trim() || '' : row.length >= 9 ? row[6]?.trim() || '' : row.length >= 4 ? row[3]?.trim() || '' : '',
+      deliveryStatus: row.length >= 11 ? row[9]?.trim() || '' : row.length >= 9 ? row[7]?.trim() || '' : row.length >= 5 ? row[4]?.trim() || '' : '',
+      failuresCount: row.length >= 11 ? parseFailuresCount(row[10]) : row.length >= 9 ? parseFailuresCount(row[8]) : row.length >= 6 ? parseFailuresCount(row[5]) : 0,
     })).filter((row) => row.userId),
   };
 }
 
-async function addSubscriberToSheet(userId, username = '') {
-  await addSubscribersToSheet([{ userId, username }]);
+async function addSubscriberToSheet(userId, username = '', options = {}) {
+  await addSubscribersToSheet([{
+    userId,
+    username,
+    codeNotificationsGI: options.codeNotificationsGI ?? options.codeNotifications,
+    codeNotificationsHSR: options.codeNotificationsHSR ?? options.codeNotifications,
+    codeNotificationsZZZ: options.codeNotificationsZZZ ?? options.codeNotifications,
+    autoCheckIn: options.autoCheckIn,
+    autoCodeRedemption: options.autoCodeRedemption,
+  }]);
   return { subscribed: true };
 }
 
@@ -684,16 +1261,6 @@ async function removeSubscriberFromSheet(userId) {
   return { subscribed: false };
 }
 
-async function toggleSubscriberInSheet(userId, username = '') {
-  const subscribers = await listSubscribersFromSheet();
-
-  if (subscribers.includes(userId)) {
-    return removeSubscriberFromSheet(userId);
-  }
-
-  return addSubscriberToSheet(userId, username);
-}
-
 async function addSubscribersToSheet(subscribers) {
   const normalizedSubscribers = [];
   const seenUserIds = new Set();
@@ -701,13 +1268,26 @@ async function addSubscribersToSheet(subscribers) {
   for (const entry of subscribers) {
     const userId = typeof entry === 'string' ? entry.trim() : entry?.userId?.trim();
     const username = typeof entry === 'string' ? '' : (entry?.username || '').trim();
+    const codeNotificationsGI = typeof entry === 'string' ? 'TRUE' : normalizeBooleanCellValue(entry?.codeNotificationsGI ?? entry?.codeNotifications ?? 'TRUE', 'TRUE');
+    const codeNotificationsHSR = typeof entry === 'string' ? 'TRUE' : normalizeBooleanCellValue(entry?.codeNotificationsHSR ?? entry?.codeNotifications ?? 'TRUE', 'TRUE');
+    const codeNotificationsZZZ = typeof entry === 'string' ? 'TRUE' : normalizeBooleanCellValue(entry?.codeNotificationsZZZ ?? entry?.codeNotifications ?? 'TRUE', 'TRUE');
+    const autoCheckIn = typeof entry === 'string' ? 'TRUE' : normalizeBooleanCellValue(entry?.autoCheckIn ?? 'TRUE', 'TRUE');
+    const autoCodeRedemption = typeof entry === 'string' ? 'TRUE' : normalizeBooleanCellValue(entry?.autoCodeRedemption ?? 'TRUE', 'TRUE');
 
     if (!userId || seenUserIds.has(userId)) {
       continue;
     }
 
     seenUserIds.add(userId);
-    normalizedSubscribers.push({ userId, username });
+    normalizedSubscribers.push({
+      userId,
+      username,
+      codeNotificationsGI,
+      codeNotificationsHSR,
+      codeNotificationsZZZ,
+      autoCheckIn,
+      autoCodeRedemption,
+    });
   }
 
   if (normalizedSubscribers.length === 0) {
@@ -726,11 +1306,31 @@ async function addSubscribersToSheet(subscribers) {
   await runGoogleRequest(
     () => sheets.spreadsheets.values.append({
       spreadsheetId,
-      range: `${SHEET_NAMES.Subscribers}!A:F`,
-      valueInputOption: 'RAW',
+      range: `${SHEET_NAMES.Subscribers}!A:K`,
+      valueInputOption: 'USER_ENTERED',
       insertDataOption: 'INSERT_ROWS',
       requestBody: {
-        values: missingSubscribers.map(({ userId, username }) => [username, userId, addedAt, '', 'never_sent', '0']),
+        values: missingSubscribers.map(({
+          userId,
+          username,
+          codeNotificationsGI,
+          codeNotificationsHSR,
+          codeNotificationsZZZ,
+          autoCheckIn,
+          autoCodeRedemption,
+        }) => [
+          username,
+          userId,
+          booleanCellToPrimitive(codeNotificationsGI, true),
+          booleanCellToPrimitive(codeNotificationsHSR, true),
+          booleanCellToPrimitive(codeNotificationsZZZ, true),
+          booleanCellToPrimitive(autoCheckIn, true),
+          booleanCellToPrimitive(autoCodeRedemption, true),
+          addedAt,
+          '',
+          'never_sent',
+          '0',
+        ]),
       },
     }),
     { label: `Append ${missingSubscribers.length} subscriber(s)` },
@@ -748,7 +1348,7 @@ async function updateSubscriberUsernames(entries) {
   const rawResponse = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${SHEET_NAMES.Subscribers}!A2:F`,
+      range: `${SHEET_NAMES.Subscribers}!A2:K`,
     }),
     { label: 'Read raw subscriber rows for username migration' },
   ).catch(() => ({ data: {} }));
@@ -783,17 +1383,36 @@ async function updateSubscriberUsernames(entries) {
     () => sheets.spreadsheets.values.batchUpdate({
       spreadsheetId,
       requestBody: {
-        valueInputOption: 'RAW',
+        valueInputOption: 'USER_ENTERED',
         data: updates.map(({ rowNumber, username, rawRow, userId, addedAt }) => {
           const isLegacyTwoColumnRow = rawRow.length === 2
             && isLikelyDiscordUserId(rawRow[0])
             && isLikelyAddedAt(rawRow[1]);
+          const target = rows.find((row) => row.rowNumber === rowNumber);
+          const isLegacyStructuredRow = rawRow.length >= 3 && rawRow.length < 11;
 
           return isLegacyTwoColumnRow
             ? {
-                range: `${SHEET_NAMES.Subscribers}!A${rowNumber}:F${rowNumber}`,
-                values: [[username, userId, addedAt, '', 'never_sent', '0']],
+                range: `${SHEET_NAMES.Subscribers}!A${rowNumber}:K${rowNumber}`,
+                values: [[username, userId, true, true, true, true, true, addedAt, '', 'never_sent', '0']],
               }
+            : isLegacyStructuredRow
+              ? {
+                  range: `${SHEET_NAMES.Subscribers}!A${rowNumber}:K${rowNumber}`,
+                  values: [[
+                    username,
+                    userId,
+                    target?.codeNotificationsGI ?? true,
+                    target?.codeNotificationsHSR ?? true,
+                    target?.codeNotificationsZZZ ?? true,
+                    target?.autoCheckIn ?? true,
+                    target?.autoCodeRedemption ?? true,
+                    target.addedAt,
+                    target.lastDeliveredAt,
+                    target.deliveryStatus || 'never_sent',
+                    String(target.failuresCount || 0),
+                  ]],
+                }
             : {
                 range: `${SHEET_NAMES.Subscribers}!A${rowNumber}`,
                 values: [[username]],
@@ -805,6 +1424,51 @@ async function updateSubscriberUsernames(entries) {
   );
 
   return updates.length;
+}
+
+async function upsertSubscriberPreferences(userId, username = '', options = {}) {
+  const { sheets, spreadsheetId, rows } = await getSubscriberRows();
+  const target = rows.find((row) => row.userId === userId);
+  const values = [
+    username || target?.username || '',
+    userId,
+    booleanCellToPrimitive(options.codeNotificationsGI ?? (target?.codeNotificationsGI ? 'TRUE' : 'FALSE'), true),
+    booleanCellToPrimitive(options.codeNotificationsHSR ?? (target?.codeNotificationsHSR ? 'TRUE' : 'FALSE'), true),
+    booleanCellToPrimitive(options.codeNotificationsZZZ ?? (target?.codeNotificationsZZZ ? 'TRUE' : 'FALSE'), true),
+    booleanCellToPrimitive(options.autoCheckIn ?? (target?.autoCheckIn ? 'TRUE' : 'FALSE'), true),
+    booleanCellToPrimitive(options.autoCodeRedemption ?? (target?.autoCodeRedemption ? 'TRUE' : 'FALSE'), true),
+    target?.addedAt || formatAddedAt(),
+    target?.lastDeliveredAt || '',
+    target?.deliveryStatus || 'never_sent',
+    String(target?.failuresCount ?? 0),
+  ];
+
+  if (!target) {
+    await addSubscribersToSheet([{
+      userId,
+      username,
+      codeNotificationsGI: values[2],
+      codeNotificationsHSR: values[3],
+      codeNotificationsZZZ: values[4],
+      autoCheckIn: values[5],
+      autoCodeRedemption: values[6],
+    }]);
+    return { subscribed: true, created: true };
+  }
+
+  await runGoogleRequest(
+    () => sheets.spreadsheets.values.update({
+      spreadsheetId,
+      range: `${SHEET_NAMES.Subscribers}!A${target.rowNumber}:K${target.rowNumber}`,
+      valueInputOption: 'USER_ENTERED',
+      requestBody: {
+        values: [values],
+      },
+    }),
+    { label: `Update subscriber preferences for ${userId}` },
+  );
+
+  return { subscribed: true, created: false };
 }
 
 async function updateSubscriberDeliveryStatuses(entries) {
@@ -853,15 +1517,15 @@ async function updateSubscriberDeliveryStatuses(entries) {
           failuresCount,
         }) => ([
           {
-            range: `${SHEET_NAMES.Subscribers}!D${rowNumber}`,
+            range: `${SHEET_NAMES.Subscribers}!I${rowNumber}`,
             values: [[lastDeliveredAt]],
           },
           {
-            range: `${SHEET_NAMES.Subscribers}!E${rowNumber}`,
+            range: `${SHEET_NAMES.Subscribers}!J${rowNumber}`,
             values: [[deliveryStatus]],
           },
           {
-            range: `${SHEET_NAMES.Subscribers}!F${rowNumber}`,
+            range: `${SHEET_NAMES.Subscribers}!K${rowNumber}`,
             values: [[failuresCount]],
           },
         ])),
@@ -873,109 +1537,172 @@ async function updateSubscriberDeliveryStatuses(entries) {
   return updates.length;
 }
 
+async function migrateSubscribersSheetSchema() {
+  const { sheets, spreadsheetId, rows } = await getSubscriberRows();
+  const updates = rows
+    .map((row) => {
+      return {
+        rowNumber: row.rowNumber,
+        values: [[
+          row.username,
+          row.userId,
+          row.codeNotificationsGI === true,
+          row.codeNotificationsHSR === true,
+          row.codeNotificationsZZZ === true,
+          row.autoCheckIn === true,
+          row.autoCodeRedemption === true,
+          row.addedAt || formatAddedAt(),
+          row.lastDeliveredAt || '',
+          row.deliveryStatus || 'never_sent',
+          String(row.failuresCount || 0),
+        ]],
+      };
+    })
+    .filter(Boolean);
+
+  if (updates.length > 0) {
+    await runGoogleRequest(
+      () => sheets.spreadsheets.values.batchUpdate({
+        spreadsheetId,
+        requestBody: {
+          valueInputOption: 'USER_ENTERED',
+          data: updates.map(({ rowNumber, values }) => ({
+            range: `${SHEET_NAMES.Subscribers}!A${rowNumber}:K${rowNumber}`,
+            values,
+          })),
+        },
+      }),
+      { label: `Migrate ${updates.length} subscriber row(s)` },
+    );
+  }
+
+  await ensureSubscriberCheckboxColumns(sheets, spreadsheetId);
+  return updates.length;
+}
+
 async function getRedeemerAccountRows() {
   const { sheets, spreadsheetId } = await ensureSheetsReady();
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${SHEET_NAMES.RedeemerAccounts}!A2:I`,
+      range: `${SHEET_NAMES.RedeemerAccounts}!A2:H`,
     }),
     { label: 'Read redeemer account rows' },
   ).catch(() => ({ data: {} }));
 
   const rows = response.data.values ?? [];
-  return {
-    sheets,
-    spreadsheetId,
-    rows: rows.map((row, index) => ({
-      rowNumber: index + 2,
+  return rows.map((row, index) => ({
+    rowNumber: index + 2,
+    discordUsername: row[0]?.trim() || '',
+    discordId: row[1]?.trim() || '',
+    hoyoverseAccountName: row[2]?.trim() || '',
+    game: row[3]?.trim() || '',
+    server: row[4]?.trim() || '',
+    cookies: row[5]?.trim() || '',
+    addedAt: row[6]?.trim() || '',
+    lastLoginAt: row[7]?.trim() || '',
+  })).filter((row) => row.discordId);
+}
+
+async function readLegacyRedeemerAccountSessions() {
+  const { sheets, spreadsheetId } = await ensureSheetsReady();
+  const response = await runGoogleRequest(
+    () => sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: `${SHEET_NAMES.RedeemerAccounts}!A2:J`,
+    }),
+    { label: 'Read legacy redeemer account rows' },
+  ).catch(() => ({ data: {} }));
+
+  const rows = response.data.values ?? [];
+  return rows
+    .map((row) => ({
       accountId: row[0]?.trim() || '',
       ownerUserId: row[1]?.trim() || '',
       ownerUserTag: row[2]?.trim() || '',
       label: row[3]?.trim() || '',
-      games: parseGamesList(row[4]),
-      sessionStateEnc: row[5]?.trim() || '',
-      createdAt: row[6]?.trim() || '',
-      updatedAt: row[7]?.trim() || '',
-      lastLoginAt: row[8]?.trim() || '',
-    })).filter((row) => row.accountId),
-  };
+      server: row[5]?.trim() || '',
+      sessionStateEnc: row[6]?.trim() || '',
+      createdAt: row[7]?.trim() || '',
+      updatedAt: row[8]?.trim() || '',
+      lastLoginAt: row[9]?.trim() || '',
+    }))
+    .filter((row) => row.accountId && row.sessionStateEnc);
 }
 
-async function listRedeemerAccountsFromSheet() {
-  const { rows } = await getRedeemerAccountRows();
+function formatRedeemerDateTime(value) {
+  if (!value) {
+    return '';
+  }
+
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+
+  const formatter = new Intl.DateTimeFormat('ru-RU', {
+    timeZone: 'Europe/Moscow',
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
+  const parts = Object.fromEntries(
+    formatter.formatToParts(date)
+      .filter((part) => part.type !== 'literal')
+      .map((part) => [part.type, part.value]),
+  );
+
+  return `${parts.day} ${parts.month} ${parts.year} ${parts.hour}:${parts.minute}:${parts.second} GMT+3`;
+}
+
+async function syncRedeemerAccountsSheet(accounts) {
+  const { sheets, spreadsheetId } = await ensureSheetsReady();
+  const rows = accounts.flatMap((account) => {
+    const games = Array.isArray(account.games) && account.games.length > 0
+      ? account.games
+      : [''];
+
+    return games.map((game) => ([
+      account.ownerUserTag || '',
+      account.ownerUserId || '',
+      account.hoyoverseAccountName || '',
+      game ? getRedeemGame(game).label : '',
+      account.server || '',
+      account.sessionStateEnc || '',
+      formatRedeemerDateTime(account.createdAt),
+      formatRedeemerDateTime(account.lastLoginAt),
+    ]));
+  });
+
+  await runGoogleRequest(
+    () => sheets.spreadsheets.values.clear({
+      spreadsheetId,
+      range: `${SHEET_NAMES.RedeemerAccounts}!A2:H`,
+    }),
+    { label: 'Clear redeemer account rows' },
+  );
+
+  if (rows.length === 0) {
+    return [];
+  }
+
+  await runGoogleRequest(
+    () => sheets.spreadsheets.values.update({
+      spreadsheetId,
+      range: `${SHEET_NAMES.RedeemerAccounts}!A2:H${rows.length + 1}`,
+      valueInputOption: 'RAW',
+      requestBody: {
+        values: rows,
+      },
+    }),
+    { label: `Sync ${rows.length} redeemer account row(s)` },
+  );
+
   return rows;
-}
-
-async function upsertRedeemerAccountInSheet({
-  accountId,
-  ownerUserId,
-  ownerUserTag,
-  label,
-  games,
-  sessionStateEnc,
-  createdAt,
-  updatedAt,
-  lastLoginAt,
-}) {
-  const normalizedAccountId = String(accountId || '').trim();
-  if (!normalizedAccountId) {
-    throw new Error('Account ID is required.');
-  }
-
-  const { sheets, spreadsheetId, rows } = await getRedeemerAccountRows();
-  const normalizedGames = Array.isArray(games) ? [...new Set(games)].join(',') : '';
-  const existing = rows.find((row) => row.accountId === normalizedAccountId);
-
-  if (existing) {
-    await runGoogleRequest(
-      () => sheets.spreadsheets.values.update({
-        spreadsheetId,
-        range: `${SHEET_NAMES.RedeemerAccounts}!A${existing.rowNumber}:I${existing.rowNumber}`,
-        valueInputOption: 'RAW',
-        requestBody: {
-          values: [[
-            normalizedAccountId,
-            ownerUserId || existing.ownerUserId,
-            ownerUserTag || existing.ownerUserTag,
-            label || existing.label || normalizedAccountId,
-            normalizedGames || existing.games.join(','),
-            sessionStateEnc || existing.sessionStateEnc,
-            createdAt || existing.createdAt,
-            updatedAt || existing.updatedAt,
-            lastLoginAt || existing.lastLoginAt,
-          ]],
-        },
-      }),
-      { label: `Update redeemer account ${normalizedAccountId}` },
-    );
-  } else {
-    await runGoogleRequest(
-      () => sheets.spreadsheets.values.append({
-        spreadsheetId,
-        range: `${SHEET_NAMES.RedeemerAccounts}!A:I`,
-        valueInputOption: 'RAW',
-        insertDataOption: 'INSERT_ROWS',
-        requestBody: {
-          values: [[
-            normalizedAccountId,
-            ownerUserId || '',
-            ownerUserTag || '',
-            label || normalizedAccountId,
-            normalizedGames,
-            sessionStateEnc,
-            createdAt,
-            updatedAt,
-            lastLoginAt,
-          ]],
-        },
-      }),
-      { label: `Append redeemer account ${normalizedAccountId}` },
-    );
-  }
-
-  const refreshed = await listRedeemerAccountsFromSheet();
-  return refreshed.find((row) => row.accountId === normalizedAccountId) || null;
 }
 
 export const ImportCodeGI = (data) => importCodes(SHEET_NAMES.Genshin_Impact_Codes, data);
@@ -984,14 +1711,31 @@ export const ImportCodeZZZ = (data) => importCodes(SHEET_NAMES.Zenless_Zone_Zero
 export const GetPendingCodeInfosGI = () => getPendingPromoCodes(SHEET_NAMES.Genshin_Impact_Codes);
 export const GetPendingCodeInfosHSR = () => getPendingPromoCodes(SHEET_NAMES.Honkai_Star_Rail_Codes);
 export const GetPendingCodeInfosZZZ = () => getPendingPromoCodes(SHEET_NAMES.Zenless_Zone_Zero_Codes);
+export const GetCodesForRevalidationGI = () => getRevalidationPromoCodes(SHEET_NAMES.Genshin_Impact_Codes);
+export const GetCodesForRevalidationHSR = () => getRevalidationPromoCodes(SHEET_NAMES.Honkai_Star_Rail_Codes);
+export const GetCodesForRevalidationZZZ = () => getRevalidationPromoCodes(SHEET_NAMES.Zenless_Zone_Zero_Codes);
+export const GetCurrentActiveCodesGI = () => getCurrentActivePromoCodes(SHEET_NAMES.Genshin_Impact_Codes);
+export const GetCurrentActiveCodesHSR = () => getCurrentActivePromoCodes(SHEET_NAMES.Honkai_Star_Rail_Codes);
+export const GetCurrentActiveCodesZZZ = () => getCurrentActivePromoCodes(SHEET_NAMES.Zenless_Zone_Zero_Codes);
 export const MarkCodesSentGI = (rowNumbers) => markPromoCodesSent(SHEET_NAMES.Genshin_Impact_Codes, rowNumbers);
 export const MarkCodesSentHSR = (rowNumbers) => markPromoCodesSent(SHEET_NAMES.Honkai_Star_Rail_Codes, rowNumbers);
 export const MarkCodesSentZZZ = (rowNumbers) => markPromoCodesSent(SHEET_NAMES.Zenless_Zone_Zero_Codes, rowNumbers);
+export const DeleteCodeRowsGI = (rowNumbers) => deletePromoCodeRows(SHEET_NAMES.Genshin_Impact_Codes, rowNumbers);
+export const DeleteCodeRowsHSR = (rowNumbers) => deletePromoCodeRows(SHEET_NAMES.Honkai_Star_Rail_Codes, rowNumbers);
+export const DeleteCodeRowsZZZ = (rowNumbers) => deletePromoCodeRows(SHEET_NAMES.Zenless_Zone_Zero_Codes, rowNumbers);
+export const UpdateCodeValidationGI = (updates) => updatePromoCodeValidation(SHEET_NAMES.Genshin_Impact_Codes, updates);
+export const UpdateCodeValidationHSR = (updates) => updatePromoCodeValidation(SHEET_NAMES.Honkai_Star_Rail_Codes, updates);
+export const UpdateCodeValidationZZZ = (updates) => updatePromoCodeValidation(SHEET_NAMES.Zenless_Zone_Zero_Codes, updates);
 export const ListSubscribers = () => listSubscribersFromSheet();
 export const ListSubscriberRows = () => getSubscriberRows().then(({ rows }) => rows);
 export const AddSubscribers = (userIds) => addSubscribersToSheet(userIds);
 export const UpdateSubscriberUsernames = (entries) => updateSubscriberUsernames(entries);
 export const UpdateSubscriberDeliveryStatuses = (entries) => updateSubscriberDeliveryStatuses(entries);
-export const ToggleSubscriber = (userId, username = '') => toggleSubscriberInSheet(userId, username);
-export const ListRedeemerAccounts = () => listRedeemerAccountsFromSheet();
-export const UpsertRedeemerAccount = (entry) => upsertRedeemerAccountInSheet(entry);
+export const UpsertSubscriberPreferences = (userId, username = '', options = {}) => upsertSubscriberPreferences(userId, username, options);
+export const RemoveSubscriber = (userId) => removeSubscriberFromSheet(userId);
+export const MigrateSubscribersSheetSchema = () => migrateSubscribersSheetSchema();
+export const ListRedeemerAccounts = () => getRedeemerAccountRows();
+export const ReplaceRedeemerAccountsSheet = (accounts) => syncRedeemerAccountsSheet(accounts);
+export const ReadLegacyRedeemerAccountSessions = () => readLegacyRedeemerAccountSessions();
+export const CleanSuspiciousCodeDescriptions = () => cleanSuspiciousCodeDescriptions();
+export const RefreshAllPromoCodeBooleanFormatting = () => refreshAllPromoCodeBooleanFormatting();

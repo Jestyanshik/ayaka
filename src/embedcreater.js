@@ -76,14 +76,14 @@ function buildCodeBlock(promoCodeInfo) {
 }
 
 function wrapContents(description) {
-  const normalized = description?.replace(/\s+/gu, ' ').trim() || 'Reward details unavailable';
+  const normalized = description?.replace(/\s+/gu, ' ').trim() || '';
   const segments = normalized
     .split(/,\s*/u)
     .map((segment) => segment.trim())
     .filter(Boolean);
 
   if (segments.length === 0) {
-    return ['Reward details unavailable'];
+    return [];
   }
 
   const lines = [];
@@ -114,7 +114,12 @@ function wrapContents(description) {
 }
 
 function formatContents(description) {
-  return wrapContents(description)
+  const lines = wrapContents(description);
+  if (lines.length === 0) {
+    return '';
+  }
+
+  return lines
     .map((line) => `> ${line}`)
     .join('\n');
 }
@@ -142,10 +147,12 @@ function buildDefaultVariant(promoCodeInfos, gameInfo) {
         ),
     );
 
-    container.addSeparatorComponents(new SeparatorBuilder());
-    container.addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(`**Contents**\n${contents}`),
-    );
+    if (contents) {
+      container.addSeparatorComponents(new SeparatorBuilder());
+      container.addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(`**Contents**\n${contents}`),
+      );
+    }
 
     return container.toJSON();
   });
@@ -171,9 +178,11 @@ function buildStackedVariant(promoCodeInfos, gameInfo) {
             .setStyle(ButtonStyle.Link),
         ),
     );
-    container.addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(`**Contents**\n${contents}`),
-    );
+    if (contents) {
+      container.addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(`**Contents**\n${contents}`),
+      );
+    }
 
     if (index < promoCodeInfos.length - 1) {
       container.addSeparatorComponents(new SeparatorBuilder());
@@ -209,9 +218,11 @@ function buildShowcaseVariant(promoCodeInfos, gameInfo) {
         ),
     );
     container.addSeparatorComponents(new SeparatorBuilder());
-    container.addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(`**Contents**\n${contents}`),
-    );
+    if (contents) {
+      container.addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(`**Contents**\n${contents}`),
+      );
+    }
 
     return container.toJSON();
   });
@@ -239,9 +250,11 @@ function buildCompactVariant(promoCodeInfos, gameInfo) {
             .setStyle(ButtonStyle.Link),
         ),
     );
-    container.addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(contents),
-    );
+    if (contents) {
+      container.addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(contents),
+      );
+    }
 
     return container.toJSON();
   });

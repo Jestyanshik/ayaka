@@ -1,5 +1,11 @@
-import { logViewerConfig } from './config.js';
-import { readRecentLogs, subscribeToLogs } from './logger.js';
+import { logViewerConfig, webConfig } from './config.js';
+import {
+  readAllLogs,
+  readRecentLogs,
+  subscribeToLogs,
+  subscribeToPromoLogs,
+} from './logger.js';
+import { files } from './config.js';
 
 function escapeHtml(value) {
   return String(value)
@@ -103,6 +109,14 @@ function buildViewerHtml(basePath) {
       padding: 10px 12px;
       font: inherit;
     }
+    input[type="search"], input[type="datetime-local"] {
+      background: #202735;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      font: inherit;
+    }
     button {
       cursor: pointer;
       transition: transform .12s ease, border-color .12s ease, background .12s ease;
@@ -138,6 +152,11 @@ function buildViewerHtml(basePath) {
       color: var(--request);
       font-weight: 700;
       margin-left: 8px;
+    }
+    .entry .meta .channel {
+      margin-left: 8px;
+      color: var(--accent);
+      font-weight: 700;
     }
     .meta {
       color: var(--muted);
@@ -189,6 +208,14 @@ function buildViewerHtml(basePath) {
           <option value="USER_ONLY">User requests</option>
           <option value="SYSTEM_ONLY">System only</option>
         </select>
+        <select id="stream-filter">
+          <option value="ALL">All streams</option>
+          <option value="main">Main</option>
+          <option value="promo">Promo Redeem</option>
+        </select>
+        <input id="search-query" type="search" placeholder="Search words...">
+        <input id="date-from" type="datetime-local" title="From">
+        <input id="date-to" type="datetime-local" title="To">
         <button id="to-top">Jump to top</button>
         <button id="clear">Clear screen</button>
         <button id="reload">Reload recent</button>
@@ -202,11 +229,16 @@ function buildViewerHtml(basePath) {
     const logRoot = document.getElementById('log');
     const levelSelect = document.getElementById('level');
     const requestFilterSelect = document.getElementById('request-filter');
+    const streamFilterSelect = document.getElementById('stream-filter');
+    const searchQueryInput = document.getElementById('search-query');
+    const dateFromInput = document.getElementById('date-from');
+    const dateToInput = document.getElementById('date-to');
     const dot = document.getElementById('dot');
     const statusText = document.getElementById('status-text');
     const token = new URLSearchParams(location.search).get('token') || '';
     const headers = token ? { 'x-log-token': token } : {};
     let allEntries = [];
+    let source;
 
     function isUserRequest(entry) {
       return String(entry.message || '').includes('USER_ACTION');
@@ -217,9 +249,34 @@ function buildViewerHtml(basePath) {
       dot.classList.toggle('live', Boolean(live));
     }
 
+    function parseViewerDate(value) {
+      if (!value) {
+        return null;
+      }
+
+      const parsed = new Date(value);
+      return Number.isNaN(parsed.getTime()) ? null : parsed;
+    }
+
+    function parseEntryDate(entry) {
+      const match = String(entry.timestamp || '').match(/^(\\d{2})\\.(\\d{2})\\.(\\d{4})\\s+(\\d{2}):(\\d{2}):(\\d{2})$/);
+      if (!match) {
+        return null;
+      }
+
+      const [, dd, mm, yyyy, hh, mi, ss] = match;
+      const parsed = new Date(Number(yyyy), Number(mm) - 1, Number(dd), Number(hh), Number(mi), Number(ss));
+      return Number.isNaN(parsed.getTime()) ? null : parsed;
+    }
+
     function passesFilters(entry) {
       const level = entry.level || 'INFO';
       const requestFilter = requestFilterSelect.value;
+      const streamFilter = streamFilterSelect.value;
+      const query = String(searchQueryInput.value || '').trim().toLowerCase();
+      const dateFrom = parseViewerDate(dateFromInput.value);
+      const dateTo = parseViewerDate(dateToInput.value);
+      const entryDate = parseEntryDate(entry);
 
       if (levelSelect.value !== 'ALL' && levelSelect.value !== level) {
         return false;
@@ -230,6 +287,31 @@ function buildViewerHtml(basePath) {
       }
 
       if (requestFilter === 'SYSTEM_ONLY' && isUserRequest(entry)) {
+        return false;
+      }
+
+      if (streamFilter !== 'ALL' && (entry.channel || 'main') !== streamFilter) {
+        return false;
+      }
+
+      if (query) {
+        const haystack = [
+          entry.timestamp || '',
+          entry.level || '',
+          entry.channel || 'main',
+          entry.message || '',
+        ].join(' ').toLowerCase();
+
+        if (!haystack.includes(query)) {
+          return false;
+        }
+      }
+
+      if (dateFrom && (!entryDate || entryDate < dateFrom)) {
+        return false;
+      }
+
+      if (dateTo && (!entryDate || entryDate > dateTo)) {
         return false;
       }
 
@@ -246,7 +328,7 @@ function buildViewerHtml(basePath) {
       const node = document.createElement('article');
       node.className = 'entry ' + level + (isRequest ? ' request' : '');
       node.innerHTML =
-        '<div class="meta">[' + entry.timestamp + '] [' + level + ']</div>' +
+        '<div class="meta">[' + entry.timestamp + '] [' + level + ']<span class="channel">' + (entry.channel || 'main') + '</span></div>' +
         '<div class="msg"></div>';
       node.querySelector('.msg').textContent = entry.message;
       return node;
@@ -284,7 +366,12 @@ function buildViewerHtml(basePath) {
 
     async function loadRecent() {
       setStatus('loading recent logs', false);
-      const response = await fetch('${recentApi}', { headers });
+      const stream = streamFilterSelect.value === 'ALL' ? 'all' : streamFilterSelect.value;
+      const hasSearch = Boolean(String(searchQueryInput.value || '').trim() || dateFromInput.value || dateToInput.value);
+      const recentUrl = hasSearch
+        ? '${recentApi}?mode=all&stream=' + encodeURIComponent(stream)
+        : '${recentApi}?stream=' + encodeURIComponent(stream);
+      const response = await fetch(recentUrl, { headers });
       if (!response.ok) {
         throw new Error('Failed to load logs: ' + response.status);
       }
@@ -294,10 +381,15 @@ function buildViewerHtml(basePath) {
     }
 
     function connectStream() {
+      if (source) {
+        source.close();
+      }
+
+      const stream = streamFilterSelect.value === 'ALL' ? 'all' : streamFilterSelect.value;
       const streamUrl = token
-        ? '${streamUrlBase}?token=' + encodeURIComponent(token)
-        : '${streamUrlBase}';
-      const source = new EventSource(streamUrl);
+        ? '${streamUrlBase}?token=' + encodeURIComponent(token) + '&stream=' + encodeURIComponent(stream)
+        : '${streamUrlBase}?stream=' + encodeURIComponent(stream);
+      source = new EventSource(streamUrl);
 
       source.onopen = () => setStatus('live', true);
       source.onerror = () => setStatus('reconnecting', false);
@@ -327,6 +419,28 @@ function buildViewerHtml(basePath) {
 
     levelSelect.addEventListener('change', paintEntries);
     requestFilterSelect.addEventListener('change', paintEntries);
+    searchQueryInput.addEventListener('input', () => {
+      loadRecent().catch((error) => {
+        setStatus(error.message, false);
+      });
+    });
+    dateFromInput.addEventListener('change', () => {
+      loadRecent().catch((error) => {
+        setStatus(error.message, false);
+      });
+    });
+    dateToInput.addEventListener('change', () => {
+      loadRecent().catch((error) => {
+        setStatus(error.message, false);
+      });
+    });
+    streamFilterSelect.addEventListener('change', () => {
+      loadRecent()
+        .then(() => connectStream())
+        .catch((error) => {
+          setStatus(error.message, false);
+        });
+    });
 
     loadRecent()
       .then(() => connectStream())
@@ -339,6 +453,11 @@ function buildViewerHtml(basePath) {
 }
 
 function authorizeLogViewer(req, res, next) {
+  if (webConfig.uiPassword) {
+    next();
+    return;
+  }
+
   if (!logViewerConfig.token) {
     next();
     return;
@@ -368,10 +487,44 @@ export function registerLogViewerRoutes(app) {
 
   app.get(`${basePath}/api/recent`, authorizeLogViewer, async (_req, res, next) => {
     try {
-      const entries = await readRecentLogs({
-        limit: logViewerConfig.recentLimit,
-        maxBytes: logViewerConfig.recentBytes,
-      });
+      const stream = String(_req.query.stream || 'main').toLowerCase();
+      const mode = String(_req.query.mode || 'recent').toLowerCase();
+      const readEntries = mode === 'all'
+        ? ({ filePath }) => readAllLogs({ filePath })
+        : ({ filePath }) => readRecentLogs({
+          limit: logViewerConfig.recentLimit,
+          maxBytes: logViewerConfig.recentBytes,
+          filePath,
+        });
+      let entries;
+
+      if (stream === 'promo') {
+        entries = await readEntries({
+          filePath: files.promoRedeemLog,
+        });
+        entries = entries.map((entry) => ({ ...entry, channel: 'promo' }));
+      } else if (stream === 'all') {
+        const [mainEntries, promoEntries] = await Promise.all([
+          readEntries({
+            filePath: files.botLog,
+          }),
+          readEntries({
+            filePath: files.promoRedeemLog,
+          }),
+        ]);
+        entries = [
+          ...mainEntries.map((entry) => ({ ...entry, channel: 'main' })),
+          ...promoEntries.map((entry) => ({ ...entry, channel: 'promo' })),
+        ].sort((left, right) => left.id.localeCompare(right.id));
+        if (mode !== 'all') {
+          entries = entries.slice(-logViewerConfig.recentLimit);
+        }
+      } else {
+        entries = await readEntries({
+          filePath: files.botLog,
+        });
+        entries = entries.map((entry) => ({ ...entry, channel: 'main' }));
+      }
       res.json({ entries });
     } catch (error) {
       next(error);
@@ -384,9 +537,25 @@ export function registerLogViewerRoutes(app) {
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
 
-    const unsubscribe = subscribeToLogs((entry) => {
-      res.write(`data: ${JSON.stringify(entry)}\n\n`);
-    });
+    const stream = String(req.query.stream || 'main').toLowerCase();
+    const unsubscribers = [];
+
+    if (stream === 'promo') {
+      unsubscribers.push(subscribeToPromoLogs((entry) => {
+        res.write(`data: ${JSON.stringify(entry)}\n\n`);
+      }));
+    } else if (stream === 'all') {
+      unsubscribers.push(subscribeToLogs((entry) => {
+        res.write(`data: ${JSON.stringify(entry)}\n\n`);
+      }));
+      unsubscribers.push(subscribeToPromoLogs((entry) => {
+        res.write(`data: ${JSON.stringify(entry)}\n\n`);
+      }));
+    } else {
+      unsubscribers.push(subscribeToLogs((entry) => {
+        res.write(`data: ${JSON.stringify(entry)}\n\n`);
+      }));
+    }
 
     const keepAlive = setInterval(() => {
       res.write(': ping\n\n');
@@ -394,7 +563,7 @@ export function registerLogViewerRoutes(app) {
 
     req.on('close', () => {
       clearInterval(keepAlive);
-      unsubscribe();
+      unsubscribers.forEach((unsubscribe) => unsubscribe());
       res.end();
     });
   });

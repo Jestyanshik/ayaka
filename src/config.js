@@ -15,23 +15,25 @@ export const files = {
   botLog: process.env.BOT_LOG_FILE
     ? path.resolve(process.env.BOT_LOG_FILE)
     : resolveFromRoot('bot.log'),
+  promoRedeemLog: process.env.PROMO_REDEEM_LOG_FILE
+    ? path.resolve(process.env.PROMO_REDEEM_LOG_FILE)
+    : resolveFromRoot('storage', 'logs', 'promo-redeem.log'),
   parserScript: resolveFromRoot('src', 'code_parser.pyw'),
-  ttsScript: resolveFromRoot('src', 'tts-ai.py'),
   mediaFolder: process.env.REDDIT_MEDIA_FOLDER
     ? path.resolve(process.env.REDDIT_MEDIA_FOLDER)
     : resolveFromRoot('storage', 'reddit-media'),
   lastPosts: process.env.REDDIT_LAST_POSTS_FILE
     ? path.resolve(process.env.REDDIT_LAST_POSTS_FILE)
     : resolveFromRoot('storage', 'last_posts.json'),
-  moderationQueue: process.env.MODERATION_QUEUE_FILE
-    ? path.resolve(process.env.MODERATION_QUEUE_FILE)
-    : resolveFromRoot('storage', 'moderation_queue.json'),
   googleSheetsState: process.env.GOOGLE_SHEETS_STATE_FILE
     ? path.resolve(process.env.GOOGLE_SHEETS_STATE_FILE)
     : resolveFromRoot('storage', 'google_sheets.json'),
   redeemerAccounts: process.env.REDEEMER_ACCOUNTS_FILE
     ? path.resolve(process.env.REDEEMER_ACCOUNTS_FILE)
     : resolveFromRoot('storage', 'redeemer', 'accounts.json'),
+  redeemerConnectRequests: process.env.REDEEMER_CONNECT_REQUESTS_FILE
+    ? path.resolve(process.env.REDEEMER_CONNECT_REQUESTS_FILE)
+    : resolveFromRoot('storage', 'redeemer', 'connect_requests.json'),
   redeemerSessionsDir: process.env.REDEEMER_SESSIONS_DIR
     ? path.resolve(process.env.REDEEMER_SESSIONS_DIR)
     : resolveFromRoot('storage', 'redeemer', 'sessions'),
@@ -51,10 +53,9 @@ export const googleSheetsConfig = {
 
 export const botConfig = {
   codeCheckIntervalMs: parsePositiveIntEnv(process.env.CODE_CHECK_INTERVAL_MS, 1_000_000),
-  moderationCleanupIntervalMs: parsePositiveIntEnv(process.env.MODERATION_CLEANUP_INTERVAL_MS, 10 * 60 * 1000),
-  moderationMessageTtlMs: parsePositiveIntEnv(process.env.MODERATION_MESSAGE_TTL_MS, 30 * 60 * 1000),
   maxCodesPerMessage: parsePositiveIntEnv(process.env.MAX_CODES_PER_MESSAGE, 5),
   subscriberDmDelayMs: parsePositiveIntEnv(process.env.SUBSCRIBER_DM_DELAY_MS, 1_000),
+  subscriberNotificationsEnabled: process.env.SUBSCRIBER_NOTIFICATIONS_ENABLED === 'true',
 };
 
 export const redeemerConfig = {
@@ -73,6 +74,9 @@ export const logViewerConfig = {
 
 export const webConfig = {
   port: parsePositiveIntEnv(process.env.PORT, 3000),
-  publicBaseUrl: process.env.PUBLIC_BASE_URL || `http://localhost:${parsePositiveIntEnv(process.env.PORT, 3000)}`,
+  publicBaseUrl: process.env.PUBLIC_BASE_URL || `http://127.0.0.1:${parsePositiveIntEnv(process.env.PORT, 3000)}`,
   redeemConnectTtlMs: parsePositiveIntEnv(process.env.REDEEM_CONNECT_TTL_MS, 15 * 60 * 1000),
+  uiPassword: process.env.WEB_UI_PASSWORD || '',
+  uiSessionTtlSeconds: parsePositiveIntEnv(process.env.WEB_UI_SESSION_TTL_SECONDS, 7 * 24 * 60 * 60),
 };
+

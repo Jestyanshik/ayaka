@@ -1,11 +1,21 @@
 import crypto from 'node:crypto';
-import { webConfig } from '../config.js';
+import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { files, webConfig } from '../config.js';
 import { logToFile } from '../logger.js';
-import { upsertRedeemerAccount } from './accountStore.js';
+import { listRedeemerAccounts, upsertRedeemerAccount } from './accountStore.js';
 import { getRedeemGame } from './constants.js';
 import { loadPlaywright } from './playwrightLoader.js';
+import {
+  decryptTransportPayload,
+  getRedeemerHelperPublicKey,
+  getRedeemerHelperTransportSource,
+} from './transportEncryption.js';
 
 const pendingConnectRequests = new Map();
+let connectRequestsLoaded = false;
+let connectRequestsWriteQueue = Promise.resolve();
 
 function nowMs() {
   return Date.now();
@@ -34,31 +44,158 @@ function buildOwnedAccountId(userId, accountAlias) {
   return `${userId}-${normalizedAlias}`;
 }
 
+function sanitizeAliasSegment(value) {
+  const normalized = String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, '')
+    .replace(/^_+|_+$/gu, '');
+
+  return normalized;
+}
+
+function sanitizeServerSegment(value) {
+  const normalized = String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, '-')
+    .replace(/^-+|-+$/gu, '');
+
+  return normalized || 'unknown';
+}
+
+function buildGeneratedAccountAlias({ userId, userTag, games, server, existingAccounts }) {
+  const normalizedGames = Array.isArray(games) && games.length > 0
+    ? [...new Set(games.map((game) => String(game || '').trim().toLowerCase()).filter(Boolean))]
+    : ['genshin'];
+  const gameSegment = normalizedGames.join('-');
+  const serverSegment = sanitizeServerSegment(server);
+  const baseLabel = sanitizeAliasSegment(userTag) || `user${sanitizeAliasSegment(userId) || '0'}`;
+  const ownerAccounts = Array.isArray(existingAccounts)
+    ? existingAccounts.filter((account) => String(account.ownerUserId || '') === String(userId || ''))
+    : [];
+  const prefixPattern = new RegExp(`^${baseLabel}(\\d+)-`, 'u');
+  const nextIndex = ownerAccounts.reduce((maxIndex, account) => {
+    const label = String(account.label || '');
+    const match = label.match(prefixPattern);
+    if (!match) {
+      return maxIndex;
+    }
+
+    const parsedIndex = Number.parseInt(match[1], 10);
+    return Number.isFinite(parsedIndex) ? Math.max(maxIndex, parsedIndex) : maxIndex;
+  }, -1) + 1;
+
+  return `${baseLabel}${nextIndex}-${gameSegment}-${serverSegment}`;
+}
+
 function cleanupExpiredConnectRequests() {
   const now = nowMs();
   for (const [token, request] of pendingConnectRequests.entries()) {
-    if (request.expiresAt <= now || request.usedAt) {
+    if (request.expiresAt <= now) {
       pendingConnectRequests.delete(token);
     }
   }
 }
 
-export function createRedeemConnectRequest({
+async function ensureConnectRequestsStorage() {
+  await fs.mkdir(path.dirname(files.redeemerConnectRequests), { recursive: true });
+
+  try {
+    await fs.access(files.redeemerConnectRequests);
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      await fs.writeFile(files.redeemerConnectRequests, JSON.stringify({ version: 1, requests: [] }, null, 2), 'utf8');
+      return;
+    }
+
+    throw error;
+  }
+}
+
+async function loadConnectRequests() {
+  if (connectRequestsLoaded) {
+    return;
+  }
+
+  await ensureConnectRequestsStorage();
+  const raw = await fs.readFile(files.redeemerConnectRequests, 'utf8');
+  let parsed = { requests: [] };
+
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    parsed = { requests: [] };
+  }
+
+  pendingConnectRequests.clear();
+  for (const request of Array.isArray(parsed.requests) ? parsed.requests : []) {
+    if (request?.token) {
+      pendingConnectRequests.set(request.token, request);
+    }
+  }
+
+  cleanupExpiredConnectRequests();
+  connectRequestsLoaded = true;
+  await persistConnectRequests();
+}
+
+function persistConnectRequests() {
+  connectRequestsWriteQueue = connectRequestsWriteQueue.then(async () => {
+    await ensureConnectRequestsStorage();
+    cleanupExpiredConnectRequests();
+    await fs.writeFile(files.redeemerConnectRequests, JSON.stringify({
+      version: 1,
+      requests: [...pendingConnectRequests.values()],
+    }, null, 2), 'utf8');
+  });
+
+  return connectRequestsWriteQueue;
+}
+
+async function mutateConnectRequest(token, mutate) {
+  await loadConnectRequests();
+  const request = pendingConnectRequests.get(token);
+  if (!request) {
+    return null;
+  }
+
+  mutate(request);
+  pendingConnectRequests.set(token, request);
+  await persistConnectRequests();
+  return request;
+}
+
+export async function createRedeemConnectRequest({
   userId,
   userTag,
   accountAlias,
   game,
+  games,
+  server,
 }) {
+  await loadConnectRequests();
   cleanupExpiredConnectRequests();
   const token = crypto.randomBytes(24).toString('hex');
-  const accountId = buildOwnedAccountId(userId, accountAlias);
+  const normalizedGames = Array.isArray(games) && games.length > 0 ? [...new Set(games)] : [game];
+  const existingAccounts = await listRedeemerAccounts().catch(() => []);
+  const resolvedAccountAlias = String(accountAlias || '').trim() || buildGeneratedAccountAlias({
+    userId,
+    userTag,
+    games: normalizedGames,
+    server,
+    existingAccounts,
+  });
+  const accountId = buildOwnedAccountId(userId, resolvedAccountAlias);
   const request = {
     token,
     userId,
     userTag,
-    accountAlias,
+    accountAlias: resolvedAccountAlias,
     accountId,
     game,
+    games: normalizedGames,
+    server,
     createdAt: nowMs(),
     expiresAt: nowMs() + webConfig.redeemConnectTtlMs,
     usedAt: 0,
@@ -66,10 +203,12 @@ export function createRedeemConnectRequest({
   };
 
   pendingConnectRequests.set(token, request);
+  await persistConnectRequests();
   return request;
 }
 
-function getConnectRequest(token) {
+async function getConnectRequest(token) {
+  await loadConnectRequests();
   cleanupExpiredConnectRequests();
   const request = pendingConnectRequests.get(token);
   if (!request || request.expiresAt <= nowMs()) {
@@ -77,6 +216,42 @@ function getConnectRequest(token) {
   }
 
   return request;
+}
+
+function buildHelperCommand(token) {
+  return `npm run redeem:helper -- --connect ${buildRedeemConnectUrl(token)}`;
+}
+
+export function buildRedeemHelperDownloadUrl() {
+  return `${webConfig.publicBaseUrl.replace(/\/+$/u, '')}/redeem/helper/windows`;
+}
+
+function buildConnectBootstrap(request) {
+  const loginGame = getRedeemGame(request.game);
+  return {
+    token: request.token,
+    accountAlias: request.accountAlias,
+    accountId: request.accountId,
+    games: request.games,
+    server: request.server || '',
+    loginGame: loginGame.key,
+    loginGameLabel: loginGame.label,
+    loginUrl: loginGame.redeemUrl,
+    expiresAt: request.expiresAt,
+    uploadUrl: `${buildRedeemConnectUrl(request.token)}/upload`,
+    publicKeyPem: getRedeemerHelperPublicKey(),
+    transportKeySource: getRedeemerHelperTransportSource(),
+  };
+}
+
+async function ensureDebugDir() {
+  const debugDir = path.join(process.cwd(), 'storage', 'redeemer-debug');
+  await fs.mkdir(debugDir, { recursive: true });
+  return debugDir;
+}
+
+function buildDebugStamp() {
+  return new Date().toISOString().replace(/[:.]/gu, '-');
 }
 
 async function tryClickFirstVisible(page, selectors) {
@@ -87,16 +262,34 @@ async function tryClickFirstVisible(page, selectors) {
       const locator = context.locator(selector).first();
       if (await locator.count() > 0 && await locator.isVisible().catch(() => false)) {
         await locator.click({ timeout: 5_000 }).catch(() => {});
-        return true;
+        return {
+          clicked: true,
+          selector,
+          contextUrl: typeof context.url === 'function' ? context.url() : page.url(),
+        };
       }
     }
   }
 
-  return false;
+  return {
+    clicked: false,
+    selector: '',
+    contextUrl: page.url(),
+  };
+}
+
+function getPreferredAuthContexts(page) {
+  const allContexts = [page, ...page.frames()];
+  const authContexts = allContexts.filter((context) => {
+    const url = typeof context.url === 'function' ? context.url() : page.url();
+    return /account\.hoyoverse\.com\/login-platform/iu.test(url || '');
+  });
+
+  return authContexts.length > 0 ? authContexts : allContexts;
 }
 
 async function fillFirstVisible(page, selectors, value) {
-  const contexts = [page, ...page.frames()];
+  const contexts = getPreferredAuthContexts(page);
 
   for (const context of contexts) {
     for (const selector of selectors) {
@@ -115,9 +308,11 @@ async function fillFirstVisible(page, selectors, value) {
   return false;
 }
 
-async function waitForLoginForm(page, timeoutMs = 12_000) {
+async function waitForLoginForm(page, timeoutMs = 12_000, onStep = () => {}) {
   const deadline = Date.now() + timeoutMs;
   const selectors = [
+    'input[name="username"]:not([disabled]):not([readonly])',
+    'input[name="password"]:not([disabled]):not([readonly])',
     'input[type="password"]:not([disabled]):not([readonly])',
     'input[autocomplete="current-password"]:not([disabled]):not([readonly])',
     'input[type="email"]:not([disabled]):not([readonly])',
@@ -125,15 +320,20 @@ async function waitForLoginForm(page, timeoutMs = 12_000) {
   ];
 
   while (Date.now() < deadline) {
-    const contexts = [page, ...page.frames()];
+    const contexts = getPreferredAuthContexts(page);
 
     for (const context of contexts) {
       for (const selector of selectors) {
         const locator = context.locator(selector).first();
+        const count = await locator.count().catch(() => 0);
+        if (count === 0) {
+          continue;
+        }
+
         const visible = await locator.isVisible().catch(() => false);
         const enabled = await locator.isEnabled().catch(() => false);
 
-        if (await locator.count() > 0 && visible && enabled) {
+        if (visible && enabled) {
           return true;
         }
       }
@@ -145,6 +345,70 @@ async function waitForLoginForm(page, timeoutMs = 12_000) {
   return false;
 }
 
+async function waitForAuthPopup(context, timeoutMs = 8_000) {
+  try {
+    const popup = await context.waitForEvent('page', { timeout: timeoutMs });
+    await popup.waitForLoadState('domcontentloaded', { timeout: 20_000 }).catch(() => {});
+    return popup;
+  } catch {
+    return null;
+  }
+}
+
+async function describeLoginSurface(page) {
+  const contexts = [page, ...page.frames()];
+  const lines = [];
+
+  for (const context of contexts) {
+    const url = typeof context.url === 'function' ? context.url() : page.url();
+    const frameLabel = context === page ? 'page' : 'frame';
+    const frameTitle = await context.title?.().catch(() => '') || '';
+
+    const inputSummary = await context.locator('input').evaluateAll((elements) => (
+      elements.slice(0, 10).map((element) => ({
+        type: element.getAttribute('type') || '',
+        name: element.getAttribute('name') || '',
+        id: element.getAttribute('id') || '',
+        placeholder: element.getAttribute('placeholder') || '',
+        disabled: element.hasAttribute('disabled'),
+        readOnly: element.hasAttribute('readonly'),
+      }))
+    )).catch(() => []);
+
+    const authButtons = await context.locator('button, a').evaluateAll((elements) => (
+      elements
+        .map((element) => (element.textContent || '').trim())
+        .filter(Boolean)
+        .filter((text) => /log\s*in|login|sign\s*in|account|hoyoverse/i.test(text))
+        .slice(0, 8)
+    )).catch(() => []);
+
+    lines.push(`${frameLabel} url=${url || 'unknown'} title=${frameTitle || 'unknown'} inputs=${JSON.stringify(inputSummary)} authButtons=${JSON.stringify(authButtons)}`);
+  }
+
+  return lines.join(' || ');
+}
+
+async function saveDebugArtifacts(page, prefix, onStep = () => {}) {
+  try {
+    const debugDir = await ensureDebugDir();
+    const stamp = buildDebugStamp();
+    const basePath = path.join(debugDir, `${prefix}-${stamp}`);
+    const screenshotPath = `${basePath}.png`;
+    const htmlPath = `${basePath}.html`;
+
+    await page.screenshot({ path: screenshotPath, fullPage: true }).catch(() => {});
+    const html = await page.content().catch(() => '');
+    if (html) {
+      await fs.writeFile(htmlPath, html, 'utf8');
+    }
+
+    onStep(`Debug artifacts saved: screenshot=${screenshotPath} html=${htmlPath}`);
+  } catch (error) {
+    onStep(`Failed to save debug artifacts: ${error.message}`);
+  }
+}
+
 async function loginWithCredentials({
   gameKey,
   login,
@@ -154,10 +418,28 @@ async function loginWithCredentials({
   const game = getRedeemGame(gameKey);
   const { chromium } = await loadPlaywright();
   const browser = await chromium.launch({ headless: true });
+  let captchaRequired = false;
 
   try {
     const context = await browser.newContext();
     const page = await context.newPage();
+    page.on('response', async (response) => {
+      const url = response.url();
+      if (!/webLoginByPassword/iu.test(url)) {
+        return;
+      }
+
+      try {
+        const body = await response.json();
+        if (body?.retcode === -3101) {
+          captchaRequired = true;
+        }
+      } catch {
+        if (response.headers()['x-rpc-aigis']) {
+          captchaRequired = true;
+        }
+      }
+    });
     onStep(`Opening redeem page: ${game.redeemUrl}`);
 
     await page.goto(game.redeemUrl, {
@@ -168,6 +450,7 @@ async function loginWithCredentials({
 
     await page.waitForTimeout(1_500);
 
+    const popupPromise = waitForAuthPopup(context);
     const clickedLogin = await tryClickFirstVisible(page, [
       'button:has-text("Log In")',
       'button:has-text("Login")',
@@ -178,13 +461,24 @@ async function loginWithCredentials({
       'text=/^log in$/i',
       'text=/^sign in$/i',
     ]);
-    onStep(`Login trigger clicked: ${clickedLogin}`);
+    onStep(`Login trigger clicked: ${clickedLogin.clicked} | selector=${clickedLogin.selector || 'none'} | context=${clickedLogin.contextUrl || 'unknown'}`);
 
-    const loginFormVisible = await waitForLoginForm(page);
-    onStep(`Login form visible after trigger: ${loginFormVisible} | frames=${page.frames().length}`);
-    await page.waitForTimeout(1_000);
+    const authPage = await popupPromise || page;
+    if (authPage !== page) {
+      onStep(`Auth popup detected. URL: ${authPage.url() || 'unknown'} | title: ${await authPage.title().catch(() => 'unknown')}`);
+    } else {
+      onStep(`No auth popup detected. Staying on page URL: ${page.url()}`);
+    }
+    const loginFormVisible = await waitForLoginForm(authPage, 12_000, onStep);
+    onStep(`Login form visible after trigger: ${loginFormVisible} | frames=${authPage.frames().length} | url=${authPage.url() || 'unknown'}`);
+    if (!loginFormVisible) {
+      onStep(`Login surface snapshot: ${await describeLoginSurface(authPage)}`);
+      await saveDebugArtifacts(authPage, 'login-surface', onStep);
+    }
+    await authPage.waitForTimeout(1_000);
 
-    const emailFilled = await fillFirstVisible(page, [
+    const emailSelectors = [
+      'input[name="username"]:not([disabled]):not([readonly])',
       'input[type="email"]:not([disabled]):not([readonly])',
       'input[name*="email" i]:not([disabled]):not([readonly])',
       'input[name*="account" i]:not([disabled]):not([readonly])',
@@ -193,23 +487,30 @@ async function loginWithCredentials({
       'input[placeholder*="email" i]:not([disabled]):not([readonly])',
       'input[placeholder*="account" i]:not([disabled]):not([readonly])',
       'input[id*="account" i]:not([disabled]):not([readonly])',
-    ], login);
-    onStep(`Login field filled: ${emailFilled}`);
-
-    const passwordFilled = await fillFirstVisible(page, [
+    ];
+    const passwordSelectors = [
+      'input[name="password"]:not([disabled]):not([readonly])',
       'input[type="password"]:not([disabled]):not([readonly])',
       'input[name*="password" i]:not([disabled]):not([readonly])',
       'input[autocomplete="current-password"]:not([disabled]):not([readonly])',
       'input[placeholder*="password" i]:not([disabled]):not([readonly])',
-    ], password);
+    ];
+
+    const emailFilled = await fillFirstVisible(authPage, emailSelectors, login);
+    onStep(`Login field filled: ${emailFilled}`);
+
+    const passwordFilled = await fillFirstVisible(authPage, passwordSelectors, password);
     onStep(`Password field filled: ${passwordFilled}`);
 
     if (!emailFilled || !passwordFilled) {
+      await saveDebugArtifacts(authPage, 'login-form-missing', onStep);
       throw new Error('Login form was not detected. The page layout may have changed.');
     }
 
-    const submitClicked = await tryClickFirstVisible(page, [
+    const submitClicked = await tryClickFirstVisible(authPage, [
       'button[type="submit"]',
+      'button:has-text("Log In with password")',
+      'button:has-text("Log in with password")',
       'button:has-text("Log In")',
       'button:has-text("Login")',
       'button:has-text("Sign In")',
@@ -217,24 +518,30 @@ async function loginWithCredentials({
       'text=/^log in$/i',
       'text=/^sign in$/i',
     ]);
-    onStep(`Login submit clicked: ${submitClicked}`);
+    onStep(`Login submit clicked: ${submitClicked.clicked} | selector=${submitClicked.selector || 'none'} | context=${submitClicked.contextUrl || 'unknown'}`);
 
-    if (!submitClicked) {
+    if (!submitClicked.clicked) {
       throw new Error('Login submit button was not detected.');
     }
 
-    await page.waitForLoadState('networkidle', { timeout: 30_000 }).catch(() => {});
-    await page.waitForTimeout(4_000);
-    onStep(`Post-login page title: ${await page.title().catch(() => 'unknown')}`);
+    await authPage.waitForLoadState('networkidle', { timeout: 30_000 }).catch(() => {});
+    await authPage.waitForTimeout(4_000);
+    onStep(`Post-login page title: ${await authPage.title().catch(() => 'unknown')} | url=${authPage.url() || 'unknown'}`);
+
+    if (captchaRequired) {
+      await saveDebugArtifacts(authPage, 'login-captcha-required', onStep);
+      throw new Error('Automatic login is blocked by HoYoverse captcha. Use manual login to refresh the session cookies.');
+    }
 
     const storageState = await context.storageState();
     const hasSessionCookies = storageState.cookies.some((cookie) => (
       /hoyoverse|mihoyo|hoyo/iu.test(cookie.domain)
     ));
-    const passwordFieldStillVisible = await page.locator('input[type="password"]').first().isVisible().catch(() => false);
+    const passwordFieldStillVisible = await authPage.locator('input[type="password"]').first().isVisible().catch(() => false);
     onStep(`Session cookies detected: ${hasSessionCookies} | password field visible: ${passwordFieldStillVisible}`);
 
     if (!hasSessionCookies || passwordFieldStillVisible) {
+      await saveDebugArtifacts(authPage, 'login-incomplete', onStep);
       throw new Error('Login did not complete. It may require captcha, 2FA, or updated selectors.');
     }
 
@@ -246,7 +553,15 @@ async function loginWithCredentials({
 
 function renderConnectPage({ request, errorMessage = '', successMessage = '' }) {
   const game = getRedeemGame(request.game);
+  const gameLabels = (request.games || [request.game]).map((gameKey) => {
+    try {
+      return getRedeemGame(gameKey).label;
+    } catch {
+      return gameKey;
+    }
+  });
   const title = successMessage ? 'Account Connected' : 'Connect Redeem Account';
+  const helperCommand = buildHelperCommand(request.token);
   const statusBlock = successMessage
     ? `<div class="status success">${escapeHtml(successMessage)}</div>`
     : errorMessage
@@ -256,6 +571,10 @@ function renderConnectPage({ request, errorMessage = '', successMessage = '' }) 
   const formBlock = successMessage
     ? '<p class="hint">You can close this page and return to Discord.</p>'
     : `
+      <div class="helper">
+        <strong>Recommended:</strong> run the local helper so the user logs in directly in the browser and the encrypted cookies are uploaded automatically.
+        <pre>${escapeHtml(helperCommand)}</pre>
+      </div>
       <form method="post" id="connect-form">
         <label>HoYoverse login
           <input type="text" name="login" autocomplete="username" required />
@@ -289,6 +608,8 @@ function renderConnectPage({ request, errorMessage = '', successMessage = '' }) 
     .status.error { background: rgba(239,68,68,.15); color: #fecaca; }
     .status.success { background: rgba(34,197,94,.15); color: #bbf7d0; }
     .status.progress { background: rgba(79,70,229,.16); color: #c7d2fe; }
+    .helper { margin: 0 0 18px; padding: 12px 14px; border-radius: 12px; background: #111823; color: #dbe7ff; }
+    .helper pre { margin: 10px 0 0; white-space: pre-wrap; word-break: break-word; }
     .hidden { display: none; }
     .hint { font-size: 14px; }
     button[disabled] { opacity: .7; cursor: wait; }
@@ -298,10 +619,11 @@ function renderConnectPage({ request, errorMessage = '', successMessage = '' }) 
   <div class="card">
     <h1>${escapeHtml(title)}</h1>
     <p>Use this page to connect your HoYoverse account for automatic promo code redemption.</p>
-    <div class="meta">
-      <div><strong>Discord user:</strong> ${escapeHtml(request.userTag)}</div>
-      <div><strong>Account alias:</strong> ${escapeHtml(request.accountAlias)}</div>
-      <div><strong>Game:</strong> ${escapeHtml(game.label)}</div>
+      <div class="meta">
+        <div><strong>Discord user:</strong> ${escapeHtml(request.userTag)}</div>
+        <div><strong>Games:</strong> ${escapeHtml(gameLabels.join(', '))}</div>
+        <div><strong>Login page:</strong> ${escapeHtml(game.label)}</div>
+        <div><strong>Server:</strong> ${escapeHtml(request.server || 'Not set')}</div>
     </div>
     ${statusBlock}
     ${formBlock}
@@ -324,8 +646,19 @@ function renderConnectPage({ request, errorMessage = '', successMessage = '' }) 
 }
 
 export function registerRedeemConnectRoutes(app) {
-  app.get('/redeem/connect/:token', (req, res) => {
-    const request = getConnectRequest(req.params.token);
+  app.get('/redeem/helper/windows', (req, res) => {
+    const bundlePath = path.join(process.cwd(), 'dist', 'redeem-helper', 'redeem-helper-windows.zip');
+
+    if (!existsSync(bundlePath)) {
+      res.status(404).send('Redeem helper bundle was not found on the server.');
+      return;
+    }
+
+    res.download(bundlePath, 'redeem-helper-windows.zip');
+  });
+
+  app.get('/redeem/connect/:token', async (req, res) => {
+    const request = await getConnectRequest(req.params.token);
     if (!request) {
       res.status(410).send('This connect link is invalid or expired.');
       return;
@@ -335,7 +668,7 @@ export function registerRedeemConnectRoutes(app) {
   });
 
   app.post('/redeem/connect/:token', async (req, res) => {
-    const request = getConnectRequest(req.params.token);
+    const request = await getConnectRequest(req.params.token);
     if (!request) {
       res.status(410).send('This connect link is invalid or expired.');
       return;
@@ -353,7 +686,9 @@ export function registerRedeemConnectRoutes(app) {
       return;
     }
 
-    request.status = 'processing';
+    await mutateConnectRequest(req.params.token, (draft) => {
+      draft.status = 'processing';
+    });
     logToFile(`Redeem connect started for ${request.userTag}: ${request.accountAlias} (${request.game})`).catch(() => {});
 
     try {
@@ -371,25 +706,108 @@ export function registerRedeemConnectRoutes(app) {
         ownerUserId: request.userId,
         ownerUserTag: request.userTag,
         label: request.accountAlias,
-        games: [request.game],
+        games: request.games,
+        server: request.server,
         storageState,
       });
 
-      request.usedAt = nowMs();
-      request.status = 'completed';
-      pendingConnectRequests.delete(request.token);
+      await mutateConnectRequest(req.params.token, (draft) => {
+        draft.usedAt = nowMs();
+        draft.status = 'completed';
+      });
       logToFile(`Redeem account connected for ${request.userTag}: ${request.accountAlias} (${request.game})`).catch(() => {});
       res.send(renderConnectPage({
-        request,
+        request: {
+          ...request,
+          usedAt: nowMs(),
+          status: 'completed',
+        },
         successMessage: 'Account connected successfully. The encrypted session has been saved.',
       }));
     } catch (error) {
-      request.status = 'pending';
+      await mutateConnectRequest(req.params.token, (draft) => {
+        draft.status = 'pending';
+      });
       logToFile(`Redeem connect failed for ${request.userTag}: ${error.message}`, 'ERROR').catch(() => {});
       res.status(500).send(renderConnectPage({
         request,
         errorMessage: error.message,
       }));
+    }
+  });
+
+  app.get('/redeem/connect/:token/bootstrap', async (req, res) => {
+    const request = await getConnectRequest(req.params.token);
+    if (!request) {
+      res.status(410).json({ error: 'This connect link is invalid or expired.' });
+      return;
+    }
+
+    res.json(buildConnectBootstrap(request));
+  });
+
+  app.post('/redeem/connect/:token/upload', async (req, res) => {
+    const request = await getConnectRequest(req.params.token);
+    if (!request) {
+      res.status(410).json({ error: 'This connect link is invalid or expired.' });
+      return;
+    }
+
+    if (request.status === 'completed') {
+      res.json({
+        ok: true,
+        message: 'Encrypted session had already been uploaded successfully.',
+      });
+      return;
+    }
+
+    if (request.status === 'processing') {
+      res.status(409).json({ error: 'This connect request is already being processed.' });
+      return;
+    }
+
+    const encryptedPayload = typeof req.body?.payload === 'string' ? req.body.payload : '';
+    if (!encryptedPayload) {
+      res.status(400).json({ error: 'Encrypted payload is required.' });
+      return;
+    }
+
+    await mutateConnectRequest(req.params.token, (draft) => {
+      draft.status = 'processing';
+    });
+
+    try {
+      const decryptedPayload = decryptTransportPayload(encryptedPayload);
+      const storageState = decryptedPayload?.storageState;
+      if (!storageState || !Array.isArray(storageState.cookies)) {
+        throw new Error('Uploaded payload does not contain a valid storage state.');
+      }
+
+      await upsertRedeemerAccount({
+        accountId: request.accountId,
+        ownerUserId: request.userId,
+        ownerUserTag: request.userTag,
+        label: request.accountAlias,
+        games: request.games,
+        server: request.server,
+        storageState,
+      });
+
+      await mutateConnectRequest(req.params.token, (draft) => {
+        draft.usedAt = nowMs();
+        draft.status = 'completed';
+      });
+      logToFile(`Redeem helper upload completed for ${request.userTag}: ${request.accountAlias} (${request.games.join(',')})`).catch(() => {});
+      res.json({
+        ok: true,
+        message: 'Encrypted session uploaded successfully.',
+      });
+    } catch (error) {
+      await mutateConnectRequest(req.params.token, (draft) => {
+        draft.status = 'pending';
+      });
+      logToFile(`Redeem helper upload failed for ${request.userTag}: ${error.message}`, 'ERROR').catch(() => {});
+      res.status(500).json({ error: error.message });
     }
   });
 }

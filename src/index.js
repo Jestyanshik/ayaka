@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import { exec } from 'node:child_process';
 import express from 'express';
 import { DiscordBot } from './bot.js';
@@ -9,6 +10,24 @@ import { registerRedeemConnectRoutes } from './redeemer/connectFlow.js';
 
 const botName = process.env.BOT_NAME || 'Discord Bot';
 const PORT = webConfig.port;
+const WEB_AUTH_COOKIE = 'ayaka_web_auth';
+const webSessions = new Map();
+
+const originalEmitWarning = process.emitWarning.bind(process);
+process.emitWarning = (warning, ...args) => {
+  const warningName = typeof warning === 'object' && warning ? warning.name : args[0];
+  const warningMessage = typeof warning === 'string'
+    ? warning
+    : typeof warning === 'object' && warning
+      ? warning.message
+      : '';
+
+  if (warningName === 'ExperimentalWarning' && /buffer\.File/u.test(String(warningMessage || ''))) {
+    return;
+  }
+
+  return originalEmitWarning(warning, ...args);
+};
 
 process.title = `${botName} | PID: ${process.pid}`;
 
@@ -45,14 +64,237 @@ try {
 }
 
 const app = express();
-app.use(express.urlencoded({ extended: false }));
-app.use(express.json());
+app.use(express.urlencoded({ extended: false, limit: '2mb' }));
+app.use(express.json({ limit: '2mb' }));
+
+function escapeHtml(value) {
+  return String(value || '')
+    .replace(/&/gu, '&amp;')
+    .replace(/</gu, '&lt;')
+    .replace(/>/gu, '&gt;')
+    .replace(/"/gu, '&quot;')
+    .replace(/'/gu, '&#39;');
+}
+
+function parseCookies(req) {
+  const header = String(req.headers.cookie || '');
+  const cookies = {};
+
+  for (const chunk of header.split(';')) {
+    const [rawName, ...rest] = chunk.split('=');
+    const name = String(rawName || '').trim();
+    if (!name) {
+      continue;
+    }
+
+    cookies[name] = decodeURIComponent(rest.join('=').trim());
+  }
+
+  return cookies;
+}
+
+function cleanupExpiredWebSessions() {
+  const now = Date.now();
+  for (const [token, expiresAt] of webSessions.entries()) {
+    if (expiresAt <= now) {
+      webSessions.delete(token);
+    }
+  }
+}
+
+function isAuthenticated(req) {
+  if (!webConfig.uiPassword) {
+    return true;
+  }
+
+  cleanupExpiredWebSessions();
+  const token = parseCookies(req)[WEB_AUTH_COOKIE];
+  if (!token) {
+    return false;
+  }
+
+  const expiresAt = webSessions.get(token);
+  if (!expiresAt || expiresAt <= Date.now()) {
+    webSessions.delete(token);
+    return false;
+  }
+
+  return true;
+}
+
+function requireWebAuth(req, res, next) {
+  if (isAuthenticated(req)) {
+    next();
+    return;
+  }
+
+  res.redirect('/login');
+}
+
+function buildLoginPage(errorMessage = '') {
+  return `<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Ayaka Web Login</title>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; background: #0e1117; color: #eef2ff; display: grid; min-height: 100vh; place-items: center; padding: 20px; }
+    .card { width: min(420px, 100%); background: #171c26; border: 1px solid rgba(255,255,255,.08); border-radius: 18px; padding: 24px; box-shadow: 0 20px 60px rgba(0,0,0,.35); }
+    h1 { margin: 0 0 8px; font-size: 28px; }
+    p { margin: 0 0 18px; color: #aeb9cd; }
+    label { display: block; font-weight: 600; margin-bottom: 12px; }
+    input { width: 100%; box-sizing: border-box; margin-top: 8px; padding: 12px 14px; border-radius: 12px; border: 1px solid rgba(255,255,255,.1); background: #0f141d; color: #eef2ff; }
+    button { width: 100%; margin-top: 8px; padding: 12px 14px; border: 0; border-radius: 12px; background: #4f46e5; color: white; font-weight: 700; cursor: pointer; }
+    .error { margin-bottom: 14px; padding: 10px 12px; border-radius: 12px; background: rgba(239,68,68,.12); color: #fecaca; }
+  </style>
+</head>
+<body>
+  <form class="card" method="post" action="/login">
+    <h1>Ayaka Web</h1>
+    <p>Введите пароль для доступа к веб-интерфейсу.</p>
+    ${errorMessage ? `<div class="error">${escapeHtml(errorMessage)}</div>` : ''}
+    <label>Пароль
+      <input type="password" name="password" autocomplete="current-password" required>
+    </label>
+    <button type="submit">Войти</button>
+  </form>
+</body>
+</html>`;
+}
+
+function buildHomePage() {
+  const links = [
+    {
+      title: 'Log Viewer',
+      href: logViewerConfig.path,
+      description: 'Просмотр логов с потоками Main и Promo Redeem.',
+    },
+    {
+      title: 'Redeem Helper Download',
+      href: '/redeem/helper/windows',
+      description: 'Скачать Windows helper для ручного логина и загрузки зашифрованных cookies.',
+    },
+  ];
+
+  return `<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Ayaka Web</title>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; color: #edf2ff; background:
+      radial-gradient(circle at top, rgba(79,70,229,.22), transparent 32%),
+      linear-gradient(180deg, #0d1016 0%, #111827 100%); min-height: 100vh; }
+    .wrap { width: min(1080px, calc(100vw - 32px)); margin: 24px auto 40px; }
+    .topbar, .card { background: rgba(23,28,38,.92); border: 1px solid rgba(255,255,255,.08); border-radius: 20px; backdrop-filter: blur(16px); box-shadow: 0 16px 50px rgba(0,0,0,.28); }
+    .topbar { padding: 20px 22px; display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 18px; }
+    h1 { margin: 0; font-size: 30px; }
+    p { color: #b7c1d1; }
+    .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+    .card { padding: 18px; }
+    .card h2 { margin: 0 0 8px; font-size: 20px; }
+    .card p { margin: 0 0 14px; min-height: 48px; }
+    a.button, button { display: inline-block; text-decoration: none; border: 0; border-radius: 12px; padding: 11px 14px; background: #4f46e5; color: white; font-weight: 700; cursor: pointer; }
+    .meta { margin-top: 18px; padding: 16px 18px; background: rgba(255,255,255,.03); border-radius: 16px; }
+    form { margin: 0; }
+    code { color: #dbe7ff; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <section class="topbar">
+      <div>
+        <h1>Ayaka Web</h1>
+        <p>Админская стартовая страница веб-интерфейса на ${escapeHtml(webConfig.publicBaseUrl)}.</p>
+      </div>
+      <form method="post" action="/logout">
+        <button type="submit">Выйти</button>
+      </form>
+    </section>
+
+    <section class="grid">
+      ${links.map((link) => `
+        <article class="card">
+          <h2>${escapeHtml(link.title)}</h2>
+          <p>${escapeHtml(link.description)}</p>
+          <a class="button" href="${escapeHtml(link.href)}">Открыть</a>
+        </article>
+      `).join('')}
+    </section>
+
+    <section class="card meta">
+      <h2>Что доступно на этом домене</h2>
+      <p><code>/</code> — эта страница со ссылками.</p>
+      <p><code>${escapeHtml(logViewerConfig.path)}</code> — log viewer.</p>
+      <p><code>/redeem/helper/windows</code> — скачивание helper zip.</p>
+      <p><code>/redeem/connect/&lt;token&gt;</code> — одноразовые connect-ссылки, которые бот выдаёт отдельно в Discord.</p>
+    </section>
+  </div>
+</body>
+</html>`;
+}
+
+app.get('/login', (req, res) => {
+  if (isAuthenticated(req)) {
+    res.redirect('/');
+    return;
+  }
+
+  res.type('html').send(buildLoginPage());
+});
+
+app.post('/login', (req, res) => {
+  if (!webConfig.uiPassword) {
+    res.redirect('/');
+    return;
+  }
+
+  const password = String(req.body?.password || '');
+  if (password !== webConfig.uiPassword) {
+    res.status(401).type('html').send(buildLoginPage('Неверный пароль.'));
+    return;
+  }
+
+  cleanupExpiredWebSessions();
+  const token = crypto.randomBytes(24).toString('hex');
+  const expiresAt = Date.now() + (webConfig.uiSessionTtlSeconds * 1000);
+  webSessions.set(token, expiresAt);
+
+  res.setHeader('Set-Cookie', `${WEB_AUTH_COOKIE}=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${webConfig.uiSessionTtlSeconds}`);
+  res.redirect('/');
+});
+
+app.post('/logout', (req, res) => {
+  const token = parseCookies(req)[WEB_AUTH_COOKIE];
+  if (token) {
+    webSessions.delete(token);
+  }
+
+  res.setHeader('Set-Cookie', `${WEB_AUTH_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`);
+  res.redirect('/login');
+});
+
+app.use((req, res, next) => {
+  if (req.path === '/login' || req.path === '/logout') {
+    next();
+    return;
+  }
+
+  if (req.path === '/' || req.path.startsWith(logViewerConfig.path)) {
+    requireWebAuth(req, res, next);
+    return;
+  }
+
+  next();
+});
 
 registerLogViewerRoutes(app);
 registerRedeemConnectRoutes(app);
 
 app.get('/', (_req, res) => {
-  res.send('AYAKA BOT');
+  res.type('html').send(buildHomePage());
 });
 
 app.use((error, _req, res, _next) => {

@@ -1,23 +1,25 @@
 import 'dotenv/config';
-import { Client, IntentsBitField } from 'discord.js';
+import { Client, IntentsBitField, MessageFlags } from 'discord.js';
 import * as CONSTS from './consts.js';
 import { botConfig } from './config.js';
 import { processGameCodes as processGameCodesJob } from './codePosting.js';
-import {
-  cleanupModerationChannel as cleanupModerationChannelJob,
-  handleModerationButton as handleModerationButtonJob,
-  loadPendingModeration as loadPendingModerationStore,
-  persistPendingModeration as persistPendingModerationStore,
-} from './moderation.js';
 import { handleAdminMessageCommand } from './adminCommands.js';
 import { dispatchInteractionCommand } from './interactionCommands.js';
-import { logToFile, logUserAction } from './logger.js';
+import { logPromoRedeem, logToFile, logUserAction } from './logger.js';
 import { parseCodesFromString, validatePromoCodes } from './promoCodeValidation.js';
 import { runParserScript } from './parserRunner.js';
+import { startRedditPoster } from './redditParser.js';
 import { buildGameJobs } from './gameCatalog.js';
+import {
+  revalidateActiveGenshinCodes,
+  revalidateActiveHSRCodes,
+  revalidateActiveZZZCodes,
+} from './redeemer/autoRedeem.js';
 
 const MODERATOR_USER_ID = '467396986279034881';
-const MODERATION_CUSTOM_ID_PREFIX = 'codemod';
+const MSK_OFFSET_MS = 3 * 60 * 60 * 1000;
+const DAILY_REVALIDATION_HOUR = 12;
+const DAILY_REVALIDATION_MINUTE = 1;
 
 function shorten(value, maxLength = 300) {
   if (!value) {
@@ -27,6 +29,18 @@ function shorten(value, maxLength = 300) {
   return value.length > maxLength
     ? `${value.slice(0, maxLength - 3)}...`
     : value;
+}
+
+function getNextMoscowDailyRun(now = new Date()) {
+  const moscowNow = new Date(now.getTime() + MSK_OFFSET_MS);
+  const nextRunMoscow = new Date(moscowNow);
+  nextRunMoscow.setHours(DAILY_REVALIDATION_HOUR, DAILY_REVALIDATION_MINUTE, 0, 0);
+
+  if (nextRunMoscow <= moscowNow) {
+    nextRunMoscow.setDate(nextRunMoscow.getDate() + 1);
+  }
+
+  return new Date(nextRunMoscow.getTime() - MSK_OFFSET_MS);
 }
 
 export class DiscordBot {
@@ -43,12 +57,12 @@ export class DiscordBot {
     this.handleInteractions = this.handleInteractions.bind(this);
     this.handleMessageCreate = this.handleMessageCreate.bind(this);
     this.runCodeCheck = this.runCodeCheck.bind(this);
-    this.cleanupModerationChannel = this.cleanupModerationChannel.bind(this);
-    this.pendingModeration = new Map();
+    this.runDailyCodeRevalidation = this.runDailyCodeRevalidation.bind(this);
+    this.scheduleDailyCodeRevalidation = this.scheduleDailyCodeRevalidation.bind(this);
+    this.codeCheckInProgress = false;
 
     this.client.on('clientReady', async () => {
       try {
-        await this.loadPendingModeration();
         this.channel = await this.client.channels.fetch(CONSTS.DISCORD_CHANNEL_ID);
         logToFile('Bot is ready');
       } catch (error) {
@@ -58,15 +72,25 @@ export class DiscordBot {
 
     this.client.on('interactionCreate', this.handleInteractions);
     this.client.on('messageCreate', this.handleMessageCreate);
+
+    startRedditPoster(this.client);
+    logToFile('Reddit poster is enabled and will use Reddit OAuth with public fallbacks.').catch(() => {});
+
     this.client.login(token).catch((error) => {
       logToFile(`Login failed: ${error.message}`, 'ERROR');
     });
 
     setInterval(this.runCodeCheck, botConfig.codeCheckIntervalMs);
-    setInterval(this.cleanupModerationChannel, botConfig.moderationCleanupIntervalMs);
+    this.scheduleDailyCodeRevalidation();
   }
 
   async runCodeCheck() {
+    if (this.codeCheckInProgress) {
+      logToFile('Code check skipped because the previous cycle is still running.');
+      return;
+    }
+
+    this.codeCheckInProgress = true;
     try {
       logToFile('Starting code check...');
       const parserPayload = await runParserScript();
@@ -81,6 +105,8 @@ export class DiscordBot {
       await Promise.all(gameJobs.map((job) => this.processGameCodes(job)));
     } catch (error) {
       logToFile(`Critical interval error: ${error.message}`, 'ERROR');
+    } finally {
+      this.codeCheckInProgress = false;
     }
   }
 
@@ -94,14 +120,69 @@ export class DiscordBot {
         getPendingFn,
         markSentFn,
       },
-      { logToFile },
+      {
+        logToFile,
+        promoLogToFile: logPromoRedeem,
+      },
     );
+  }
+
+  scheduleDailyCodeRevalidation() {
+    const nextRun = getNextMoscowDailyRun();
+    const delayMs = Math.max(1_000, nextRun.getTime() - Date.now());
+    logToFile(`Scheduled daily code revalidation for ${nextRun.toISOString()} (12:01 MSK).`).catch(() => {});
+
+    setTimeout(async () => {
+      try {
+        await this.runDailyCodeRevalidation();
+      } finally {
+        this.scheduleDailyCodeRevalidation();
+      }
+    }, delayMs);
+  }
+
+  async runDailyCodeRevalidation(targets = ['genshin', 'hsr', 'zzz']) {
+    const normalizedTargets = [...new Set(
+      (targets || ['genshin', 'hsr', 'zzz'])
+        .map((value) => String(value).toLowerCase())
+        .filter((value) => ['genshin', 'hsr', 'zzz'].includes(value)),
+    )];
+
+    if (normalizedTargets.length === 0) {
+      logToFile('Daily promo code revalidation skipped: no valid targets were provided.', 'ERROR');
+      return;
+    }
+
+    try {
+      logToFile(`Starting daily promo code revalidation (12:01 MSK) for: ${normalizedTargets.join(', ')}...`);
+
+      if (normalizedTargets.includes('genshin')) {
+        logToFile('Daily Genshin revalidation started. Detailed progress is written to the Promo Redeem log.');
+        await revalidateActiveGenshinCodes(logPromoRedeem);
+        logToFile('Daily Genshin revalidation finished.');
+      }
+
+      if (normalizedTargets.includes('hsr')) {
+        logToFile('Daily HSR revalidation started. Detailed progress is written to the Promo Redeem log.');
+        await revalidateActiveHSRCodes(logPromoRedeem);
+        logToFile('Daily HSR revalidation finished.');
+      }
+
+      if (normalizedTargets.includes('zzz')) {
+        logToFile('Daily ZZZ revalidation started. Detailed progress is written to the Promo Redeem log.');
+        await revalidateActiveZZZCodes(logPromoRedeem);
+        logToFile('Daily ZZZ revalidation finished.');
+      }
+
+      logToFile(`Daily promo code revalidation finished for: ${normalizedTargets.join(', ')}.`);
+    } catch (error) {
+      logToFile(`Daily promo code revalidation failed: ${error.message}`, 'ERROR');
+    }
   }
 
   async handleInteractions(interaction) {
     try {
       if (interaction.isButton()) {
-        await this.handleModerationButton(interaction);
         return;
       }
 
@@ -121,22 +202,21 @@ export class DiscordBot {
         case 'daily':
           await interaction.reply({
             content: 'Ежедневная рассылка сейчас объединена с подпиской на новые коды.',
-            ephemeral: true,
+            flags: MessageFlags.Ephemeral,
           });
           return;
         case 'subscribe':
         case 'code':
-        case 'qwen3tts':
+        case 'current_codes':
         case 'urlconvert':
         case 'redeem-connect':
           if (await dispatchInteractionCommand({
             interaction,
             client: this.client,
-            pendingModeration: this.pendingModeration,
             parseCodesFromString,
             validatePromoCodes,
-            moderationCustomIdPrefix: MODERATION_CUSTOM_ID_PREFIX,
             logToFile,
+            promoLogToFile: logPromoRedeem,
           })) {
             return;
           }
@@ -144,15 +224,20 @@ export class DiscordBot {
         default:
           await interaction.reply({
             content: 'Команда распознана, но пока не поддерживается.',
-            ephemeral: true,
+            flags: MessageFlags.Ephemeral,
           });
       }
     } catch (error) {
-      logToFile(`Interaction error in ${interaction.commandName}: ${error.message}`, 'ERROR');
+      const interactionLabel = interaction.commandName || interaction.customId || 'unknown';
+      logToFile(`Interaction error in ${interactionLabel}: ${error.message}`, 'ERROR');
+
+      if (interaction.isButton()) {
+        return;
+      }
 
       const replyPayload = {
         content: 'Произошла ошибка при обработке команды.',
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       };
 
       if (interaction.deferred || interaction.replied) {
@@ -175,7 +260,12 @@ export class DiscordBot {
       '!status',
       '!subs',
       '!sheetscheck',
+      '!revalidatecodes',
       '!help',
+      '!redeemprobe',
+      '!redditpreview',
+      '!notifycodes',
+      '!notifyactivecodes',
     ].some((command) => lowerContent.startsWith(command));
 
     if (!isAllowedCommand) {
@@ -194,49 +284,10 @@ export class DiscordBot {
     await handleAdminMessageCommand({
       message,
       client: this.client,
-      pendingModerationSize: this.pendingModeration.size,
       processGameCodes: (job) => this.processGameCodes(job),
+      runCodeRevalidation: (targets) => this.runDailyCodeRevalidation(targets),
       logToFile,
-    });
-  }
-
-  async handleModerationButton(interaction) {
-    logUserAction({
-      userId: interaction.user.id,
-      userTag: interaction.user.tag,
-      source: 'button',
-      action: interaction.customId,
-      target: interaction.channelId,
-    }).catch(() => {});
-
-    return handleModerationButtonJob({
-      interaction,
-      client: this.client,
-      pendingModeration: this.pendingModeration,
-      moderationCustomIdPrefix: MODERATION_CUSTOM_ID_PREFIX,
-      moderatorUserId: MODERATOR_USER_ID,
-      logToFile,
-    });
-  }
-
-  async cleanupModerationChannel() {
-    return cleanupModerationChannelJob({
-      client: this.client,
-      pendingModeration: this.pendingModeration,
-      logToFile,
-    });
-  }
-
-  async loadPendingModeration() {
-    return loadPendingModerationStore({
-      pendingModeration: this.pendingModeration,
-      logToFile,
-    });
-  }
-
-  async persistPendingModeration() {
-    return persistPendingModerationStore({
-      pendingModeration: this.pendingModeration,
     });
   }
 }
+

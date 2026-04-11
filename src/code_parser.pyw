@@ -18,6 +18,15 @@ PLACEHOLDER_PATTERNS = (
     "coming soon",
     "livestream code",
 )
+GENERIC_CODE_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z0-9]{8,20})(?![A-Za-z0-9])")
+GENERIC_BLOCK_TAGS = (
+    "code",
+    "strong",
+    "b",
+    "li",
+    "td",
+    "p",
+)
 
 
 def build_session():
@@ -37,6 +46,7 @@ def fetch_html(url: str) -> str:
 
 
 def strip_tags(value: str) -> str:
+    value = re.sub(r"<(script|style|noscript)[^>]*>.*?</\1>", " ", value, flags=re.IGNORECASE | re.DOTALL)
     cleaned = re.sub(r"<br\s*/?>", "\n", value, flags=re.IGNORECASE)
     cleaned = re.sub(r"<[^>]+>", " ", cleaned)
     return normalize_whitespace(unescape(cleaned))
@@ -62,6 +72,171 @@ def sanitize_code(raw_code: str) -> str | None:
     return code
 
 
+def looks_like_generic_code(raw_code: str) -> bool:
+    if not raw_code or not re.fullmatch(r"[A-Za-z0-9]{8,20}", raw_code):
+        return False
+
+    if raw_code.isdigit():
+        return False
+
+    if raw_code.isalpha() and raw_code.islower():
+        return False
+
+    if not any(character.isdigit() for character in raw_code) and not raw_code.isupper():
+        return False
+
+    lowered = raw_code.casefold()
+    if lowered in {
+        "genshinimpact",
+        "honkaistarrail",
+        "zenlesszonezero",
+        "promotionalcode",
+        "redemptioncode",
+        "redeemcode",
+        "appendchild",
+        "copyright",
+        "copy",
+        "contentsunwrap",
+        "childnodes",
+        "battlegrounds",
+    }:
+        return False
+
+    return not is_placeholder_code(raw_code)
+
+
+def is_suspicious_description(description: str) -> bool:
+    if not description:
+        return False
+
+    lowered = description.casefold()
+    suspicious_fragments = (
+        "parseint(",
+        "includes(",
+        "appendchild",
+        "childnodes",
+        "contentsunwrap",
+        "copyright",
+        "copy",
+        "function(",
+        "=>",
+        "</",
+        "{",
+        "}",
+        "[",
+        "]",
+        "&&",
+        "||",
+    )
+
+    if any(fragment in lowered for fragment in suspicious_fragments):
+        return True
+
+    if re.search(r"[<>{}\[\]\\]|==|===|!==", description):
+        return True
+
+    if description.count('"') >= 2 or description.count("'") >= 2:
+        return True
+
+    if len(description) > 120 and description.count(",") == 0:
+        return True
+
+    symbol_count = sum(1 for character in description if not character.isalnum() and not character.isspace() and character not in ",.+-:/()%")
+    return symbol_count >= 8
+
+
+def sanitize_description(raw_description: str) -> str:
+    description = normalize_whitespace(raw_description or "")
+    if not description:
+        return ""
+
+    if is_suspicious_description(description):
+        return ""
+
+    if re.fullmatch(r"[A-Za-z0-9 ._-]{1,32}", description) and any(character.isalpha() for character in description):
+        lowered = description.casefold()
+        if lowered in {
+            "seria moe",
+            "gamingonphone",
+            "beebom",
+            "arca live",
+            "dexerto",
+            "gamespot",
+            "zzz.gg",
+            "game zoom",
+            "fandom",
+            "crimson witch",
+        }:
+            return ""
+
+    return description
+
+
+def remove_code_from_text(text: str, code: str) -> str:
+    return normalize_whitespace(
+        re.sub(rf"(?<![A-Za-z0-9]){re.escape(code)}(?![A-Za-z0-9])", " ", text)
+    )
+
+
+def extract_codes_from_text(text: str) -> list[str]:
+    seen: set[str] = set()
+    found: list[str] = []
+
+    for match in GENERIC_CODE_RE.finditer(text):
+        candidate = match.group(1)
+        if not looks_like_generic_code(candidate):
+            continue
+
+        key = candidate.upper()
+        if key in seen:
+            continue
+
+        seen.add(key)
+        found.append(candidate)
+
+    return found
+
+
+def extract_tag_blocks(html: str, tag: str) -> list[str]:
+    pattern = rf"<{tag}\b[^>]*>(.*?)</{tag}>"
+    return re.findall(pattern, html, flags=re.IGNORECASE | re.DOTALL)
+
+
+def parse_generic_article(url: str, source_label: str) -> list[tuple[str, str]]:
+    html = fetch_html(url)
+    entries: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    for tag in GENERIC_BLOCK_TAGS:
+        for block in extract_tag_blocks(html, tag):
+            text = strip_tags(block)
+            if not text:
+                continue
+
+            for code in extract_codes_from_text(text):
+                key = code.upper()
+                if key in seen:
+                    continue
+
+                description = sanitize_description(remove_code_from_text(text, code))
+                entries.append((code, description))
+                seen.add(key)
+
+    if entries:
+        return entries
+
+    visible_text = strip_tags(html)
+    for code in extract_codes_from_text(visible_text):
+        key = code.upper()
+        if key in seen:
+            continue
+
+        entries.append((code, ""))
+        seen.add(key)
+
+    return entries
+
+
 def build_payload(entries: list[tuple[str, str]]) -> str:
     best_entries: dict[str, tuple[str, str]] = {}
 
@@ -71,7 +246,7 @@ def build_payload(entries: list[tuple[str, str]]) -> str:
             continue
 
         code_key = sanitized_code.upper()
-        normalized_description = normalize_whitespace(description)
+        normalized_description = sanitize_description(description)
         current = best_entries.get(code_key)
         new_score = description_score(normalized_description)
         current_score = description_score(current[1]) if current else -1
@@ -247,6 +422,10 @@ def collect_genshin_codes() -> list[tuple[str, str]]:
         parse_genshin_fandom,
         parse_online_station_genshin,
         lambda: parse_crimsonwitch("Genshin_Impact"),
+        lambda: parse_generic_article("https://hoyo-codes.seria.moe/codes?game=genshin", "Seria Moe"),
+        lambda: parse_generic_article("https://gamingonphone.com/guides/genshin-impact-redeem-codes-and-how-to-use-them", "GamingOnPhone"),
+        lambda: parse_generic_article("https://beebom.com/genshin-impact-codes-how-redeem", "Beebom"),
+        lambda: parse_generic_article("https://arca.live/b/genshin/95519559?p=1", "Arca Live"),
     ):
         try:
             entries.extend(parser())
@@ -262,6 +441,10 @@ def collect_hsr_codes() -> list[tuple[str, str]]:
     for parser in (
         parse_prydwen_hsr,
         lambda: parse_crimsonwitch("Honkai_Star_Rail"),
+        lambda: parse_generic_article("https://hoyo-codes.seria.moe/codes?game=hkrpg", "Seria Moe"),
+        lambda: parse_generic_article("https://www.dexerto.com/honkai-star-rail/honkai-star-rail-codes-2068360/", "Dexerto"),
+        lambda: parse_generic_article("https://beebom.com/honkai-star-rail-redeem-codes/", "Beebom"),
+        lambda: parse_generic_article("https://www.gamespot.com/articles/honkai-star-rail-codes-free-stellar-jade-credits/1100-6530457/", "GameSpot"),
     ):
         try:
             entries.extend(parser())
@@ -277,6 +460,11 @@ def collect_zzz_codes() -> list[tuple[str, str]]:
     for parser in (
         parse_gamesradar_zzz,
         lambda: parse_crimsonwitch("Zenless_Zone_Zero"),
+        lambda: parse_generic_article("https://hoyo-codes.seria.moe/codes?game=nap", "Seria Moe"),
+        lambda: parse_generic_article("https://www.gamespot.com/articles/zenless-zone-zero-codes-how-to-redeem/", "GameSpot"),
+        lambda: parse_generic_article("https://zzz.gg/ru/codes", "ZZZ.GG"),
+        lambda: parse_generic_article("https://game-zoom.ru/kody-zenless-zone-zero.html", "Game Zoom"),
+        lambda: parse_generic_article("https://zenless-zone-zero.fandom.com/wiki/Redemption_Code", "Fandom"),
     ):
         try:
             entries.extend(parser())

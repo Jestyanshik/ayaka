@@ -1,7 +1,8 @@
 import {
   ListSubscriberRows,
   ListSubscribers,
-  ToggleSubscriber,
+  RemoveSubscriber,
+  UpsertSubscriberPreferences,
   UpdateSubscriberDeliveryStatuses,
   UpdateSubscriberUsernames,
 } from './database.js';
@@ -10,8 +11,12 @@ export async function listSubscribers() {
   return ListSubscribers();
 }
 
-export async function toggleSubscriber(userId, username = '') {
-  return ToggleSubscriber(userId, username);
+export async function upsertSubscriberPreferences(userId, username = '', options = {}) {
+  return UpsertSubscriberPreferences(userId, username, options);
+}
+
+export async function removeSubscriber(userId) {
+  return RemoveSubscriber(userId);
 }
 
 export async function listSubscriberRows() {

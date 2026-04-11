@@ -1,41 +1,140 @@
-import { existsSync } from 'node:fs';
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { tmpdir } from 'node:os';
-import { spawn } from 'node:child_process';
-import { AttachmentBuilder } from 'discord.js';
-import { pythonBin, files } from './config.js';
-import { toggleSubscriber } from './subscribers.js';
+import { EmbedBuilder, MessageFlags } from 'discord.js';
+import { listSubscriberRows, upsertSubscriberPreferences } from './subscribers.js';
 import { getGameLabel } from './gameCatalog.js';
-import { handleCodeModerationRequest } from './moderation.js';
+import { buildUserSource, publishCodeSubmission, validateManualSubmissionCodes } from './codePosting.js';
 import { logUserAction } from './logger.js';
-import { buildRedeemConnectUrl, createRedeemConnectRequest } from './redeemer/connectFlow.js';
+import * as CONSTS from './consts.js';
+import {
+  buildRedeemConnectUrl,
+  buildRedeemHelperDownloadUrl,
+  createRedeemConnectRequest,
+} from './redeemer/connectFlow.js';
+import { listRedeemerAccounts } from './redeemer/accountStore.js';
+import { getRedeemGame, getRedeemServer } from './redeemer/constants.js';
+import {
+  GetCurrentActiveCodesGI,
+  GetCurrentActiveCodesHSR,
+  GetCurrentActiveCodesZZZ,
+} from './database.js';
 
-const COOLDOWN_MS = 20_000;
-let lastTtsUsed = 0;
+function getCurrentCodesConfig(gameKey) {
+  switch (String(gameKey || '').trim().toLowerCase()) {
+    case 'genshin':
+      return {
+        label: 'Genshin Impact',
+        color: 0x2EC4B6,
+        fetcher: GetCurrentActiveCodesGI,
+      };
+    case 'hsr':
+      return {
+        label: 'Honkai: Star Rail',
+        color: 0x6C5CE7,
+        fetcher: GetCurrentActiveCodesHSR,
+      };
+    case 'zzz':
+      return {
+        label: 'Zenless Zone Zero',
+        color: 0xFF7A00,
+        fetcher: GetCurrentActiveCodesZZZ,
+      };
+    default:
+      return null;
+  }
+}
 
-function normalizeTtsLanguage(languageInput) {
-  const languageMap = {
-    ru: 'Russian / Русский',
-    en: 'English / English',
-    fr: 'French / Français',
-    'Russian / Русский': 'Russian / Русский',
-    'English / English': 'English / English',
-    'French / Français': 'French / Français',
-  };
+function chunkLines(lines, maxLength = 1000) {
+  const chunks = [];
+  let currentChunk = '';
 
-  return languageMap[languageInput];
+  for (const line of lines) {
+    const nextChunk = currentChunk ? `${currentChunk}\n${line}` : line;
+    if (nextChunk.length <= maxLength) {
+      currentChunk = nextChunk;
+      continue;
+    }
+
+    if (currentChunk) {
+      chunks.push(currentChunk);
+    }
+    currentChunk = line;
+  }
+
+  if (currentChunk) {
+    chunks.push(currentChunk);
+  }
+
+  return chunks;
 }
 
 export async function handleSubscribeInteraction({ interaction, logToFile }) {
-  const username = interaction.user.username || interaction.user.tag;
-  const { subscribed } = await toggleSubscriber(interaction.user.id, username);
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-  await interaction.reply({
-    content: subscribed
-      ? 'Вы подписались на уведомления о новых кодах.'
-      : 'Вы отписались от уведомлений о новых кодах.',
-    ephemeral: true,
+  const username = interaction.user.username || interaction.user.tag;
+  const codeNotificationsGI = interaction.options.getBoolean('code_notifications_gi');
+  const codeNotificationsHSR = interaction.options.getBoolean('code_notifications_hsr');
+  const codeNotificationsZZZ = interaction.options.getBoolean('code_notifications_zzz');
+  const autoCheckIn = interaction.options.getBoolean('auto_check_in');
+  const autoCodeRedemption = interaction.options.getBoolean('auto_code_redemption');
+  const currentRow = (await listSubscriberRows()).find((row) => row.userId === interaction.user.id) || null;
+  const hasExplicitOptions = [codeNotificationsGI, codeNotificationsHSR, codeNotificationsZZZ, autoCheckIn, autoCodeRedemption]
+    .some((value) => value !== null);
+
+  if (!hasExplicitOptions && !currentRow) {
+    await interaction.editReply({
+      content: '������ �� ��������. �������� ���� �� ���� ����� � /subscribe.',
+    });
+    return;
+  }
+
+  const nextCodeNotificationsGI = codeNotificationsGI !== null
+    ? codeNotificationsGI
+    : (currentRow?.codeNotificationsGI ?? false);
+  const nextCodeNotificationsHSR = codeNotificationsHSR !== null
+    ? codeNotificationsHSR
+    : (currentRow?.codeNotificationsHSR ?? false);
+  const nextCodeNotificationsZZZ = codeNotificationsZZZ !== null
+    ? codeNotificationsZZZ
+    : (currentRow?.codeNotificationsZZZ ?? false);
+  const nextAutoCheckIn = autoCheckIn !== null
+    ? autoCheckIn
+    : (currentRow?.autoCheckIn ?? false);
+  const nextAutoCodeRedemption = autoCodeRedemption !== null
+    ? autoCodeRedemption
+    : (currentRow?.autoCodeRedemption ?? false);
+
+  await upsertSubscriberPreferences(interaction.user.id, username, {
+    codeNotificationsGI: nextCodeNotificationsGI ? 'TRUE' : 'FALSE',
+    codeNotificationsHSR: nextCodeNotificationsHSR ? 'TRUE' : 'FALSE',
+    codeNotificationsZZZ: nextCodeNotificationsZZZ ? 'TRUE' : 'FALSE',
+    autoCheckIn: nextAutoCheckIn ? 'TRUE' : 'FALSE',
+    autoCodeRedemption: nextAutoCodeRedemption ? 'TRUE' : 'FALSE',
+  });
+
+  const needsRedeemerAccount = nextAutoCheckIn || nextAutoCodeRedemption;
+  let connectHint = '';
+  if (needsRedeemerAccount) {
+    const linkedAccounts = await listRedeemerAccounts();
+    const hasLinkedRedeemerAccount = linkedAccounts.some(
+      (account) => String(account.ownerUserId || '').trim() === interaction.user.id,
+    );
+
+    if (!hasLinkedRedeemerAccount) {
+      connectHint = [
+        '',
+        `<@${interaction.user.id}>, ��� Auto_Check_In / Auto_Code_Redemption ������� ����� ��������� HoYoverse ������� ����� \`/redeem-connect\`.`,
+      ].join('\n');
+    }
+  }
+
+  await interaction.editReply({
+    content: [
+      '��������� �������� ���������.',
+      `Code_Notifications_GI: ${nextCodeNotificationsGI}`,
+      `Code_Notifications_HSR: ${nextCodeNotificationsHSR}`,
+      `Code_Notifications_ZZZ: ${nextCodeNotificationsZZZ}`,
+      `Auto_Check_In: ${nextAutoCheckIn}`,
+      `Auto_Code_Redemption: ${nextAutoCodeRedemption}`,
+    ].join('\n') + connectHint,
   });
 
   logUserAction({
@@ -44,106 +143,115 @@ export async function handleSubscribeInteraction({ interaction, logToFile }) {
     source: 'slash',
     action: 'subscribe',
     target: interaction.channelId,
-    details: subscribed ? 'subscribed=true' : 'subscribed=false',
+    details: `code_notifications_gi=${nextCodeNotificationsGI} | code_notifications_hsr=${nextCodeNotificationsHSR} | code_notifications_zzz=${nextCodeNotificationsZZZ} | auto_check_in=${nextAutoCheckIn} | auto_code_redemption=${nextAutoCodeRedemption}`,
   }).catch(() => {});
 
-  logToFile(`Subscribe state updated for ${interaction.user.tag}: ${subscribed}`);
+  logToFile(`Subscriber settings updated for ${interaction.user.tag}.`);
 }
 
 export async function handleCodeInteraction({
   interaction,
   client,
-  pendingModeration,
   parseCodesFromString,
   validatePromoCodes,
-  moderationCustomIdPrefix,
+  logToFile,
+  promoLogToFile = logToFile,
 }) {
-  return handleCodeModerationRequest({
-    interaction,
-    client,
-    pendingModeration,
-    parseCodesFromString,
-    validatePromoCodes,
-    getGameLabel,
-    moderationCustomIdPrefix,
-  });
-}
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-export async function handleQwenTtsInteraction({ interaction, logToFile }) {
-  const now = Date.now();
-  if (now - lastTtsUsed < COOLDOWN_MS) {
-    const remaining = Math.ceil((COOLDOWN_MS - (now - lastTtsUsed)) / 1000);
-    await interaction.reply({
-      content: `Команда занята. Попробуйте через ${remaining} сек.`,
-      ephemeral: true,
-    });
+  const inputs = [
+    {
+      raw: interaction.options.getString('genshin-impact'),
+      game: CONSTS.Games.Genshin_Impact,
+    },
+    {
+      raw: interaction.options.getString('honkai-star-rail'),
+      game: CONSTS.Games.HSR,
+    },
+    {
+      raw: interaction.options.getString('zenless-zone-zero'),
+      game: CONSTS.Games.ZZZ,
+    },
+  ];
+
+  const hasAnyInput = inputs.some(({ raw }) => Boolean(raw));
+  if (!hasAnyInput) {
+    await interaction.editReply('Выберите хотя бы одно поле.');
     return;
   }
 
-  lastTtsUsed = now;
-  await interaction.deferReply();
+  const publishedSummaries = [];
+  const rejectedSummaries = [];
 
-  const languageInput = interaction.options.getString('language', true);
-  const voice = interaction.options.getString('voice', true);
-  const text = interaction.options.getString('text', true);
-  const ttsLanguage = normalizeTtsLanguage(languageInput);
-
-  logUserAction({
-    userId: interaction.user.id,
-    userTag: interaction.user.tag,
-    source: 'slash',
-    action: 'qwen3tts',
-    target: interaction.channelId,
-    details: `voice=${voice} | language=${languageInput} | textLength=${text.length}`,
-  }).catch(() => {});
-
-  if (!ttsLanguage) {
-    await interaction.editReply(`Язык '${languageInput}' не поддерживается.`);
-    return;
-  }
-
-  const tempPrefix = `${interaction.user.id}_${Date.now()}`;
-  const tmpTextFile = path.join(tmpdir(), `tts_text_${tempPrefix}.txt`);
-  const tmpAudioFile = path.join(tmpdir(), `tts_${tempPrefix}.wav`);
-
-  try {
-    await fs.writeFile(tmpTextFile, text, 'utf8');
-
-    const pyProcess = spawn(
-      pythonBin,
-      [files.ttsScript, ttsLanguage, voice, tmpTextFile, tmpAudioFile],
-      {
-        stdio: ['ignore', 'pipe', 'pipe'],
-      },
-    );
-
-    pyProcess.stdout.on('data', (data) => {
-      logToFile(`[PYTHON STDOUT] ${data.toString().trim()}`);
-    });
-
-    pyProcess.stderr.on('data', (data) => {
-      logToFile(`[PYTHON STDERR] ${data.toString().trim()}`, 'ERROR');
-    });
-
-    const exitCode = await new Promise((resolve, reject) => {
-      pyProcess.on('error', reject);
-      pyProcess.on('close', resolve);
-    });
-
-    if (exitCode === 0 && existsSync(tmpAudioFile)) {
-      await interaction.editReply({ files: [new AttachmentBuilder(tmpAudioFile)] });
-    } else {
-      await interaction.editReply('Не удалось сгенерировать аудио.');
+  for (const input of inputs) {
+    if (!input.raw) {
+      continue;
     }
-  } finally {
-    await Promise.allSettled([
-      fs.unlink(tmpTextFile),
-      fs.unlink(tmpAudioFile),
-    ]);
+
+    if (input.raw.length >= 200) {
+      await interaction.editReply('Слишком большой ввод. Держите каждое поле короче 200 символов.');
+      return;
+    }
+
+    const codes = parseCodesFromString(input.raw).map((promoCodeInfo) => (
+      new CONSTS.PromoCodeInfo(promoCodeInfo.Code.trim().toUpperCase(), '')
+    ));
+
+    if (codes.length === 0) {
+      continue;
+    }
+
+    const validation = validatePromoCodes(codes);
+    if (!validation.valid) {
+      await interaction.editReply(`Некоторые коды не прошли валидацию: ${validation.invalidCodes.join(', ')}`);
+      return;
+    }
+
+    const { acceptedCodes, rejectedCodes } = await validateManualSubmissionCodes(input.game, codes, promoLogToFile);
+
+    if (acceptedCodes.length > 0) {
+      await publishCodeSubmission(client, {
+        game: input.game,
+        submitterId: interaction.user.id,
+        submitterUsername: interaction.user.username || interaction.user.tag,
+        submitterTag: interaction.user.tag,
+        source: buildUserSource(interaction.user.username || interaction.user.tag || interaction.user.id),
+        codes: acceptedCodes,
+      }, { logToFile, promoLogToFile });
+
+      publishedSummaries.push(`${getGameLabel(input.game)}: ${acceptedCodes.map((code) => code.Code).join(', ')}`);
+    }
+
+    for (const rejected of rejectedCodes) {
+      rejectedSummaries.push(`${getGameLabel(input.game)}: ${rejected.code} -> ${rejected.classification}${rejected.text ? ` (${rejected.text})` : ''}`);
+    }
   }
+
+  if (publishedSummaries.length === 0 && rejectedSummaries.length === 0) {
+    await interaction.editReply('Коды не найдены.');
+    return;
+  }
+
+  const lines = [];
+  if (publishedSummaries.length > 0) {
+    lines.push('Опубликованы:');
+    lines.push(...publishedSummaries);
+  }
+
+  if (rejectedSummaries.length > 0) {
+    if (lines.length > 0) {
+      lines.push('');
+    }
+    lines.push('Отклонены после проверки:');
+    lines.push(...rejectedSummaries);
+  }
+
+  await interaction.editReply(lines.join('\n').slice(0, 1900));
 }
 
 export async function handleUrlConvertInteraction({ interaction }) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
   const inputMap = [
     {
       raw: interaction.options.getString('genshin-impact'),
@@ -181,52 +289,118 @@ export async function handleUrlConvertInteraction({ interaction }) {
   }).catch(() => {});
 
   if (links.length === 0) {
-    await interaction.reply({ content: 'Choose an option.', ephemeral: true });
+    await interaction.editReply({ content: 'Choose an option.' });
     return;
   }
 
   const content = links.join('\n');
   if (content.length > 1_999) {
-    await interaction.reply({ content: 'Large text size.', ephemeral: true });
+    await interaction.editReply({ content: 'Large text size.' });
     return;
   }
 
-  await interaction.reply({ content, ephemeral: true });
+  await interaction.editReply({ content });
 }
 
 export async function handleRedeemConnectInteraction({ interaction }) {
-  const accountAlias = interaction.options.getString('account-id', true).trim();
-  const game = interaction.options.getString('game', true).trim().toLowerCase();
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-  const request = createRedeemConnectRequest({
+  const serverKey = interaction.options.getString('server', true).trim().toLowerCase();
+  const requestedGames = [
+    interaction.options.getBoolean('genshin') ? 'genshin' : '',
+    interaction.options.getBoolean('hsr') ? 'hsr' : '',
+    interaction.options.getBoolean('zzz') ? 'zzz' : '',
+  ].filter(Boolean);
+  const server = getRedeemServer(serverKey);
+  const games = requestedGames.length > 0 ? requestedGames : ['genshin'];
+  const loginGame = games[0];
+  const gameLabels = games.map((gameKey) => getRedeemGame(gameKey).label);
+
+  const request = await createRedeemConnectRequest({
     userId: interaction.user.id,
-    userTag: interaction.user.tag,
-    accountAlias,
-    game,
+    userTag: interaction.user.username || interaction.user.tag,
+    game: loginGame,
+    games,
+    server: server.label,
   });
 
   const connectUrl = buildRedeemConnectUrl(request.token);
+  const helperDownloadUrl = buildRedeemHelperDownloadUrl();
+  const helperCommand = `npm run redeem:helper -- --connect ${connectUrl}`;
 
-  await interaction.reply({
+  await interaction.editReply({
     content: [
-      `Connect link for \`${accountAlias}\` (${game}):`,
+      `Ссылка для подключения аккаунта (${server.label}):`,
       connectUrl,
       '',
-      'The link is one-time and expires in 15 minutes.',
-      'Use it to sign in on the web page. The bot will store only encrypted session cookies.',
+      `Игры: ${gameLabels.join(', ')}`,
+      '',
+      'Скачать helper:',
+      helperDownloadUrl,
+      '',
+      'Краткая инструкция:',
+      '1. Скачайте и распакуйте `redeem-helper-windows.zip`.',
+      '2. Запустите `Start-RedeemHelper.cmd` двойным кликом.',
+      '3. Вставьте ссылку подключения, когда helper её попросит.',
+      '4. Откроется браузер. Войдите на официальной странице HoYoverse и пройдите капчу, если она появится.',
+      '5. Дождитесь, пока helper сам зашифрует и отправит сессию.',
+      '',
+      'Команда для продвинутого запуска:',
+      `\`${helperCommand}\``,
+      'Ссылка одноразовая и действует 15 минут.',
+      'Бот сохраняет только зашифрованные cookies сессии.',
     ].join('\n'),
-    ephemeral: true,
+  });
+}
+
+export async function handleCurrentCodesInteraction({ interaction }) {
+  await interaction.deferReply();
+
+  const gameKey = interaction.options.getString('game', true);
+  const config = getCurrentCodesConfig(gameKey);
+
+  if (!config) {
+    await interaction.editReply({ content: 'Unknown game.' });
+    return;
+  }
+
+  const rows = await config.fetcher();
+  if (rows.length === 0) {
+    await interaction.editReply({
+      content: `Для ${config.label} сейчас нет кодов со статусом Active = TRUE.`,
+    });
+    return;
+  }
+
+  const codeLines = rows.map((row) => `\`${row.code}\``);
+  const codeChunks = chunkLines(codeLines, 1000).slice(0, 25);
+  const embed = new EmbedBuilder()
+    .setColor(config.color)
+    .setTitle(`${config.label}: Current Active Codes`)
+    .setFooter({ text: `Active codes: ${rows.length}` })
+    .setTimestamp(new Date());
+
+  codeChunks.forEach((chunk, index) => {
+    embed.addFields({
+      name: index === 0 ? 'Codes' : `Codes ${index + 1}`,
+      value: chunk,
+      inline: false,
+    });
+  });
+
+  await interaction.editReply({
+    embeds: [embed],
+    allowedMentions: { parse: [] },
   });
 }
 
 export async function dispatchInteractionCommand({
   interaction,
   client,
-  pendingModeration,
   parseCodesFromString,
   validatePromoCodes,
-  moderationCustomIdPrefix,
   logToFile,
+  promoLogToFile = logToFile,
 }) {
   switch (interaction.commandName) {
     case 'subscribe':
@@ -236,14 +410,11 @@ export async function dispatchInteractionCommand({
       await handleCodeInteraction({
         interaction,
         client,
-        pendingModeration,
         parseCodesFromString,
         validatePromoCodes,
-        moderationCustomIdPrefix,
+        logToFile,
+        promoLogToFile,
       });
-      return true;
-    case 'qwen3tts':
-      await handleQwenTtsInteraction({ interaction, logToFile });
       return true;
     case 'urlconvert':
       await handleUrlConvertInteraction({ interaction });
@@ -251,7 +422,12 @@ export async function dispatchInteractionCommand({
     case 'redeem-connect':
       await handleRedeemConnectInteraction({ interaction });
       return true;
+    case 'current_codes':
+      await handleCurrentCodesInteraction({ interaction });
+      return true;
     default:
       return false;
   }
 }
+
+

@@ -27,7 +27,10 @@ export function parseCodesFromString(rawCodes) {
 }
 
 export function normalizePromoCode(code) {
-  return code.trim().toUpperCase();
+  return String(code || '')
+    .replace(/[\u200B-\u200D\uFEFF\u00A0]/gu, '')
+    .trim()
+    .toUpperCase();
 }
 
 export function validatePromoCodes(codes) {

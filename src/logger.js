@@ -5,6 +5,7 @@ import path from 'node:path';
 import { files } from './config.js';
 
 const logEvents = new EventEmitter();
+const promoLogEvents = new EventEmitter();
 const LOG_LINE_RE = /^\[(?<timestamp>[^\]]+)\] \[(?<level>[^\]]+)\] (?<message>.*)$/u;
 const humanDateFormatter = new Intl.DateTimeFormat('ru-RU', {
   year: 'numeric',
@@ -17,27 +18,45 @@ const humanDateFormatter = new Intl.DateTimeFormat('ru-RU', {
 });
 
 let writeStreamPromise;
+const extraWriteStreamPromises = new Map();
 let logSequence = 0;
 
-async function ensureLogDirectory() {
-  await mkdir(path.dirname(files.botLog), { recursive: true });
+async function ensureLogDirectory(filePath = files.botLog) {
+  await mkdir(path.dirname(filePath), { recursive: true });
 }
 
-async function getWriteStream() {
-  if (!writeStreamPromise) {
-    writeStreamPromise = (async () => {
-      await ensureLogDirectory();
-      return createWriteStream(files.botLog, {
+async function getWriteStream(filePath = files.botLog) {
+  if (filePath === files.botLog) {
+    if (!writeStreamPromise) {
+      writeStreamPromise = (async () => {
+        await ensureLogDirectory(filePath);
+        return createWriteStream(filePath, {
+          flags: 'a',
+          encoding: 'utf8',
+        });
+      })().catch((error) => {
+        writeStreamPromise = undefined;
+        throw error;
+      });
+    }
+
+    return writeStreamPromise;
+  }
+
+  if (!extraWriteStreamPromises.has(filePath)) {
+    extraWriteStreamPromises.set(filePath, (async () => {
+      await ensureLogDirectory(filePath);
+      return createWriteStream(filePath, {
         flags: 'a',
         encoding: 'utf8',
       });
     })().catch((error) => {
-      writeStreamPromise = undefined;
+      extraWriteStreamPromises.delete(filePath);
       throw error;
-    });
+    }));
   }
 
-  return writeStreamPromise;
+  return extraWriteStreamPromises.get(filePath);
 }
 
 function normalizeMessage(message) {
@@ -63,6 +82,10 @@ function buildLogEntry(message, level = 'INFO') {
     message: normalizedMessage,
     formatted: `[${timestamp}] [${String(level || 'INFO').toUpperCase()}] ${normalizedMessage}`,
   };
+}
+
+function getEventBus(channel = 'main') {
+  return channel === 'promo' ? promoLogEvents : logEvents;
 }
 
 export function logUserAction({
@@ -105,8 +128,8 @@ function parseLogLine(line) {
   };
 }
 
-async function appendLogLine(line) {
-  const stream = await getWriteStream();
+async function appendLogLine(line, filePath = files.botLog) {
+  const stream = await getWriteStream(filePath);
 
   await new Promise((resolve, reject) => {
     stream.write(`${line}\n`, (error) => {
@@ -120,17 +143,19 @@ async function appendLogLine(line) {
   });
 }
 
-export async function readRecentLogs({
+async function readLogEntries({
   limit = 300,
   maxBytes = 512 * 1024,
+  filePath = files.botLog,
 } = {}) {
   try {
-    await ensureLogDirectory();
-    const fileHandle = await open(files.botLog, 'r');
+    await ensureLogDirectory(filePath);
+    const fileHandle = await open(filePath, 'r');
 
     try {
       const stats = await fileHandle.stat();
-      const start = Math.max(0, stats.size - maxBytes);
+      const shouldReadAll = !Number.isFinite(maxBytes) || maxBytes <= 0;
+      const start = shouldReadAll ? 0 : Math.max(0, stats.size - maxBytes);
       const buffer = Buffer.alloc(stats.size - start);
 
       if (buffer.length > 0) {
@@ -140,10 +165,13 @@ export async function readRecentLogs({
       const raw = buffer.toString('utf8');
       const lines = raw
         .split(/\r?\n/u)
-        .filter(Boolean)
-        .slice(-limit);
+        .filter(Boolean);
 
-      return lines
+      const limitedLines = Number.isFinite(limit) && limit > 0
+        ? lines.slice(-limit)
+        : lines;
+
+      return limitedLines
         .map(parseLogLine)
         .filter(Boolean);
     } finally {
@@ -158,6 +186,28 @@ export async function readRecentLogs({
   }
 }
 
+export async function readRecentLogs({
+  limit = 300,
+  maxBytes = 512 * 1024,
+  filePath = files.botLog,
+} = {}) {
+  return readLogEntries({
+    limit,
+    maxBytes,
+    filePath,
+  });
+}
+
+export async function readAllLogs({
+  filePath = files.botLog,
+} = {}) {
+  return readLogEntries({
+    limit: 0,
+    maxBytes: 0,
+    filePath,
+  });
+}
+
 export function subscribeToLogs(listener) {
   logEvents.on('entry', listener);
   return () => {
@@ -165,19 +215,57 @@ export function subscribeToLogs(listener) {
   };
 }
 
-export function logToFile(message, level = 'INFO') {
+export function subscribeToPromoLogs(listener) {
+  promoLogEvents.on('entry', listener);
+  return () => {
+    promoLogEvents.off('entry', listener);
+  };
+}
+
+function writeLogEntry(message, level = 'INFO', {
+  filePath = files.botLog,
+  echoToConsole = true,
+  emitToViewer = false,
+  channel = 'main',
+} = {}) {
   const entry = buildLogEntry(message, level);
-  const writePromise = appendLogLine(entry.formatted)
+  const writePromise = appendLogLine(entry.formatted, filePath)
     .catch((error) => {
       console.error(`Logger write failed: ${error.message}`);
     });
 
-  if (entry.level === 'ERROR') {
-    console.error(entry.formatted);
-  } else {
-    console.log(entry.formatted);
+  if (echoToConsole) {
+    if (entry.level === 'ERROR') {
+      console.error(entry.formatted);
+    } else {
+      console.log(entry.formatted);
+    }
   }
 
-  logEvents.emit('entry', entry);
+  if (emitToViewer) {
+    getEventBus(channel).emit('entry', {
+      ...entry,
+      channel,
+    });
+  }
+
   return writePromise.then(() => entry);
+}
+
+export function logToFile(message, level = 'INFO') {
+  return writeLogEntry(message, level, {
+    filePath: files.botLog,
+    echoToConsole: true,
+    emitToViewer: true,
+    channel: 'main',
+  });
+}
+
+export function logPromoRedeem(message, level = 'INFO') {
+  return writeLogEntry(message, level, {
+    filePath: files.promoRedeemLog,
+    echoToConsole: false,
+    emitToViewer: true,
+    channel: 'promo',
+  });
 }

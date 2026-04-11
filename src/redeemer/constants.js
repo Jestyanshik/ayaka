@@ -17,6 +17,24 @@ export const REDEEM_GAMES = {
 };
 
 export const REDEEM_GAME_KEYS = Object.keys(REDEEM_GAMES);
+export const REDEEM_SERVERS = {
+  europe: {
+    key: 'europe',
+    label: 'Europe',
+  },
+  america: {
+    key: 'america',
+    label: 'America',
+  },
+  asia: {
+    key: 'asia',
+    label: 'Asia',
+  },
+  tw_hk_mo: {
+    key: 'tw_hk_mo',
+    label: 'TW, HK, MO',
+  },
+};
 
 export function getRedeemGame(gameKey) {
   const normalizedKey = String(gameKey || '').trim().toLowerCase();
@@ -24,6 +42,17 @@ export function getRedeemGame(gameKey) {
 
   if (!definition) {
     throw new Error(`Unknown redeem game: ${gameKey}`);
+  }
+
+  return definition;
+}
+
+export function getRedeemServer(serverKey) {
+  const normalizedKey = String(serverKey || '').trim().toLowerCase();
+  const definition = REDEEM_SERVERS[normalizedKey];
+
+  if (!definition) {
+    throw new Error(`Unknown redeem server: ${serverKey}`);
   }
 
   return definition;

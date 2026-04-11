@@ -10,7 +10,7 @@ async function main() {
 
   console.log('Configured redeem accounts:');
   for (const account of accounts) {
-    console.log(`- ${account.id} | label=${account.label} | games=${account.games.join(', ')} | session=${account.storageStateFile}`);
+    console.log(`- ${account.id} | label=${account.label} | hoyo=${account.hoyoverseAccountName || 'unknown'} | games=${account.games.join(', ')} | server=${account.server || 'unknown'}`);
   }
 }
 

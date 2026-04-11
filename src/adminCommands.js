@@ -1,6 +1,10 @@
 import * as CONSTS from './consts.js';
 import { EmbedFromCodes } from './embedcreater.js';
+import { botConfig } from './config.js';
 import {
+  GetCurrentActiveCodesGI,
+  GetCurrentActiveCodesHSR,
+  GetCurrentActiveCodesZZZ,
   GetPendingCodeInfosGI,
   GetPendingCodeInfosHSR,
   GetPendingCodeInfosZZZ,
@@ -10,11 +14,37 @@ import {
   ensureDatabaseReady,
 } from './database.js';
 import { listSubscribers } from './subscribers.js';
-import { sendComponentMessage } from './codePosting.js';
+import { sendCodesToSubscribers, sendComponentMessage } from './codePosting.js';
 import { buildGameJobs, getAllGameDefinitions, getGameByAlias } from './gameCatalog.js';
+import { probeRedeemCode } from './redeemer-probe.js';
+import { previewRecentRedditPost } from './redditParser.js';
 
 function formatStatusLine(label, count) {
   return `${label}: ${count}`;
+}
+
+function chunkArray(items, chunkSize) {
+  const chunks = [];
+
+  for (let index = 0; index < items.length; index += chunkSize) {
+    chunks.push(items.slice(index, index + chunkSize));
+  }
+
+  return chunks;
+}
+
+async function sendAdminResponse(message, content) {
+  try {
+    await message.reply(content);
+    return;
+  } catch (error) {
+    if (message.channel?.isTextBased?.()) {
+      await message.channel.send(content);
+      return;
+    }
+
+    throw error;
+  }
 }
 
 async function handleSummonCommand(message, args, client) {
@@ -23,24 +53,24 @@ async function handleSummonCommand(message, args, client) {
   const countArg = Number.parseInt(args[3] || '1', 10);
 
   if (!channelId) {
-    await message.reply('Usage: `!summon <channelId> [genshin|hsr|zzz] [count]`');
+    await sendAdminResponse(message, 'Usage: `!summon <channelId> [genshin|hsr|zzz] [count]`');
     return;
   }
 
   const game = getGameByAlias(gameArg);
   if (game === undefined) {
-    await message.reply('Unknown game. Use `genshin`, `hsr`, or `zzz`.');
+    await sendAdminResponse(message, 'Unknown game. Use `genshin`, `hsr`, or `zzz`.');
     return;
   }
 
   if (Number.isNaN(countArg) || countArg < 1 || countArg > 5) {
-    await message.reply('Count must be a number from 1 to 5.');
+    await sendAdminResponse(message, 'Count must be a number from 1 to 5.');
     return;
   }
 
   const targetChannel = await client.channels.fetch(channelId).catch(() => null);
   if (!targetChannel?.isTextBased()) {
-    await message.reply('Channel not found or not text-based.');
+    await sendAdminResponse(message, 'Channel not found or not text-based.');
     return;
   }
 
@@ -55,7 +85,7 @@ async function handleSummonCommand(message, args, client) {
 
   const messageData = await EmbedFromCodes(placeholders, game, 'default');
   await sendComponentMessage(targetChannel, messageData);
-  await message.reply(`Preview card sent to <#${channelId}> with ${countArg} placeholder code(s).`);
+  await sendAdminResponse(message, `Preview card sent to <#${channelId}> with ${countArg} placeholder code(s).`);
 }
 
 async function handlePostPendingCommand(message, gameArg, processGameCodes) {
@@ -65,7 +95,7 @@ async function handlePostPendingCommand(message, gameArg, processGameCodes) {
     : gameJobs.filter((job) => job.label === gameArg);
 
   if (selectedJobs.length === 0) {
-    await message.reply('Usage: `!postpending [all|genshin|hsr|zzz]`');
+    await sendAdminResponse(message, 'Usage: `!postpending [all|genshin|hsr|zzz]`');
     return;
   }
 
@@ -73,10 +103,10 @@ async function handlePostPendingCommand(message, gameArg, processGameCodes) {
     await processGameCodes(job);
   }
 
-  await message.reply(`Pending Google Sheets codes posted for: ${selectedJobs.map((job) => job.label).join(', ')}.`);
+  await sendAdminResponse(message, `Pending Google Sheets codes posted for: ${selectedJobs.map((job) => job.label).join(', ')}.`);
 }
 
-async function handleStatusCommand(message, pendingModerationSize, logToFile) {
+async function handleStatusCommand(message, logToFile) {
   try {
     const [giPending, hsrPending, zzzPending, subscribers] = await Promise.all([
       GetPendingCodeInfosGI(),
@@ -91,13 +121,12 @@ async function handleStatusCommand(message, pendingModerationSize, logToFile) {
       formatStatusLine('HSR pending', hsrPending.length),
       formatStatusLine('ZZZ pending', zzzPending.length),
       formatStatusLine('Subscribers', subscribers.length),
-      formatStatusLine('Moderation queue', pendingModerationSize),
     ];
 
-    await message.reply(lines.join('\n'));
+    await sendAdminResponse(message, lines.join('\n'));
   } catch (error) {
     logToFile(`Status command failed: ${error.message}`, 'ERROR');
-    await message.reply(`Status check failed: ${error.message}`);
+    await sendAdminResponse(message, `Status check failed: ${error.message}`);
   }
 }
 
@@ -114,42 +143,284 @@ async function handleSubscribersCommand(message, logToFile) {
       lines.push(`...and ${subscribers.length - preview.length} more`);
     }
 
-    await message.reply(lines.join('\n'));
+    await sendAdminResponse(message, lines.join('\n'));
   } catch (error) {
     logToFile(`Subscribers command failed: ${error.message}`, 'ERROR');
-    await message.reply(`Subscribers check failed: ${error.message}`);
+    await sendAdminResponse(message, `Subscribers check failed: ${error.message}`);
   }
 }
 
 async function handleSheetsCheckCommand(message, logToFile) {
   try {
     await ensureDatabaseReady();
-    await message.reply('Google Sheets connection is healthy.');
+    await sendAdminResponse(message, 'Google Sheets connection is healthy.');
   } catch (error) {
     logToFile(`Sheets health check failed: ${error.message}`, 'ERROR');
-    await message.reply(`Google Sheets check failed: ${error.message}`);
+    await sendAdminResponse(message, `Google Sheets check failed: ${error.message}`);
   }
+}
+
+function normalizeRevalidationTargets(rawArgs) {
+  const allowedTargets = new Set(['genshin', 'hsr', 'zzz']);
+  const providedArgs = rawArgs
+    .map((value) => value.trim().toLowerCase())
+    .filter(Boolean);
+
+  if (providedArgs.length === 0 || providedArgs.includes('all')) {
+    return {
+      ok: true,
+      targets: ['genshin', 'hsr', 'zzz'],
+    };
+  }
+
+  const uniqueTargets = [...new Set(providedArgs)];
+  const invalidTargets = uniqueTargets.filter((value) => !allowedTargets.has(value));
+
+  if (invalidTargets.length > 0) {
+    return {
+      ok: false,
+      invalidTargets,
+      targets: [],
+    };
+  }
+
+  return {
+    ok: true,
+    targets: uniqueTargets,
+  };
+}
+
+function getCurrentActiveCodesFn(gameArg) {
+  switch (gameArg) {
+    case 'genshin':
+      return {
+        label: 'genshin',
+        game: CONSTS.Games.Genshin_Impact,
+        getter: GetCurrentActiveCodesGI,
+      };
+    case 'hsr':
+      return {
+        label: 'hsr',
+        game: CONSTS.Games.HSR,
+        getter: GetCurrentActiveCodesHSR,
+      };
+    case 'zzz':
+      return {
+        label: 'zzz',
+        game: CONSTS.Games.ZZZ,
+        getter: GetCurrentActiveCodesZZZ,
+      };
+    default:
+      return null;
+  }
+}
+
+async function handleNotifyActiveCodesCommand(message, args, client, logToFile) {
+  const normalized = normalizeRevalidationTargets(args.slice(1));
+  if (!normalized.ok) {
+    await sendAdminResponse(
+      message,
+      `Usage: \`!notifycodes [all|genshin|hsr|zzz]\`\nUnknown target(s): ${normalized.invalidTargets.join(', ')}`,
+    );
+    return;
+  }
+
+  await sendAdminResponse(
+    message,
+    `Starting manual DM notification for active codes: ${normalized.targets.join(', ')}...`,
+  );
+
+  let totalCodes = 0;
+  let totalEligible = 0;
+  let totalDelivered = 0;
+  let totalFailed = 0;
+  let totalSkipped = 0;
+  let notificationsEnabled = true;
+
+  for (const gameArg of normalized.targets) {
+    const config = getCurrentActiveCodesFn(gameArg);
+    if (!config) {
+      continue;
+    }
+
+    const rows = await config.getter();
+    if (rows.length === 0) {
+      logToFile(`Manual active-code DM skipped for ${config.label}: no active codes.`);
+      continue;
+    }
+
+    const promoCodes = rows.map((row) => new CONSTS.PromoCodeInfo(row.code, row.description || ''));
+    const promoCodeChunks = chunkArray(promoCodes, botConfig.maxCodesPerMessage);
+    let gameDelivered = 0;
+    let gameFailed = 0;
+    let gameSkipped = 0;
+    let gameEligible = 0;
+
+    for (const promoCodeChunk of promoCodeChunks) {
+      const messageData = await EmbedFromCodes(promoCodeChunk, config.game);
+      const deliverySummary = await sendCodesToSubscribers(client, messageData, {
+        gameType: config.game,
+        logToFile,
+      });
+
+      notificationsEnabled = notificationsEnabled && deliverySummary.notificationsEnabled !== false;
+      gameEligible = Math.max(gameEligible, deliverySummary.eligible || 0);
+      gameSkipped = Math.max(gameSkipped, deliverySummary.skipped || 0);
+      gameDelivered += deliverySummary.delivered || 0;
+      gameFailed += deliverySummary.failed || 0;
+    }
+
+    totalCodes += rows.length;
+    totalEligible += gameEligible;
+    totalDelivered += gameDelivered;
+    totalFailed += gameFailed;
+    totalSkipped += gameSkipped;
+    logToFile(
+      `Manual active-code DM sent for ${config.label}: ${rows.length} active code(s) in ${promoCodeChunks.length} chunk(s), delivered=${gameDelivered}, failed=${gameFailed}, skipped=${gameSkipped}.`,
+    );
+  }
+
+  await sendAdminResponse(
+    message,
+    [
+      `Manual DM notification finished for: ${normalized.targets.join(', ')}.`,
+      `Active codes processed: ${totalCodes}.`,
+      `Eligible subscribers: ${totalEligible}.`,
+      `Delivered: ${totalDelivered}.`,
+      `Failed: ${totalFailed}.`,
+      `Skipped: ${totalSkipped}.`,
+      notificationsEnabled
+        ? null
+        : 'Global DM notifications are disabled in config, so no personal messages were sent.',
+    ].filter(Boolean).join('\n'),
+  );
 }
 
 async function handleHelpCommand(message) {
   const lines = [
     '**Ayaka Admin Commands**',
     '`!help` - show this help message',
-    '`!status` - show pending codes, subscribers, and moderation queue size',
+    '`!status` - show pending codes and subscribers',
     '`!subs` - show subscriber count and a short subscriber preview',
     '`!sheetscheck` - verify Google Sheets connectivity',
+    '`!revalidatecodes [all|genshin|hsr|zzz]` - manually run promo code revalidation',
+    '`!notifycodes [all|genshin|hsr|zzz]` - send all active codes to subscribers via DM',
     '`!postpending [all|genshin|hsr|zzz]` - post pending codes from Google Sheets to Discord',
     '`!summon <channelId> [genshin|hsr|zzz] [count]` - send the main promo card preview',
+    '`!redditpreview <genshin|hsr|zzz> [index]` - send one of the latest Reddit posts into the current channel',
+    '`!redeemprobe <accountId> <game> <code> [server]` - run a temporary redeem status probe',
   ];
 
-  await message.reply(lines.join('\n'));
+  await sendAdminResponse(message, lines.join('\n'));
+}
+
+async function handleRedeemProbeCommand(message, args, logToFile) {
+  const accountId = args[1];
+  const game = (args[2] || '').toLowerCase();
+  const code = args[3];
+  const server = args[4] || '';
+
+  if (!accountId || !game || !code) {
+    await sendAdminResponse(message, 'Usage: `!redeemprobe <accountId> <genshin|hsr|zzz> <code> [server]`');
+    return;
+  }
+
+  logToFile(`Redeem probe requested: account=${accountId} game=${game} code=${code}${server ? ` server=${server}` : ''}`);
+  await sendAdminResponse(message, `Running redeem probe for \`${accountId}\` / \`${game}\` / \`${code}\`${server ? ` / server=${server}` : ''}...`);
+
+  try {
+    const result = await Promise.race([
+      probeRedeemCode({
+        accountId,
+        game,
+        code,
+        server,
+        onStep: (stepMessage) => {
+          logToFile(`Redeem probe step: account=${accountId} game=${game} code=${code} | ${stepMessage}`);
+        },
+      }),
+      new Promise((_, reject) => {
+        setTimeout(() => {
+          reject(new Error('Probe timed out after 90 seconds.'));
+        }, 90_000);
+      }),
+    ]);
+
+    const responseLines = [
+      `Classification: \`${result.classification}\``,
+      `Result: ${result.result.text || '(empty)'}`,
+      `Server: ${result.selectedServer || 'not set'} (${result.serverSelection.changed ? 'selected' : result.serverSelection.reason})`,
+      `Login visible: ${result.loginVisible}`,
+    ];
+
+    const firstNetwork = result.observedResponses.find((entry) => entry.body);
+    if (firstNetwork) {
+      responseLines.push(`Network: [${firstNetwork.status}] ${firstNetwork.url}`);
+      responseLines.push(`Body: ${firstNetwork.body.slice(0, 250)}`);
+    }
+
+    logToFile(`Redeem probe completed: account=${accountId} game=${game} code=${code} classification=${result.classification}`);
+    await sendAdminResponse(message, responseLines.join('\n').slice(0, 1900));
+  } catch (error) {
+    logToFile(`Redeem probe command failed: ${error.message}`, 'ERROR');
+    await sendAdminResponse(message, 'Redeem probe failed. Check bot logs for details.');
+  }
+}
+
+async function handleRedditPreviewCommand(message, args, client, logToFile) {
+  const gameArg = (args[1] || '').toLowerCase();
+  const index = Number.parseInt(args[2] || '0', 10);
+
+  if (!gameArg) {
+    await sendAdminResponse(message, 'Usage: `!redditpreview <genshin|hsr|zzz> [index]`');
+    return;
+  }
+
+  if (Number.isNaN(index) || index < 0 || index > 9) {
+    await sendAdminResponse(message, 'Index must be a number from 0 to 9.');
+    return;
+  }
+
+  try {
+    await previewRecentRedditPost(client, gameArg, message.channelId, index);
+  } catch (error) {
+    logToFile(`Reddit preview command failed: ${error.message}`, 'ERROR');
+    await sendAdminResponse(message, `Reddit preview failed: ${error.message}`);
+  }
+}
+
+async function handleRevalidateCodesCommand(message, args, runCodeRevalidation, logToFile) {
+  const normalized = normalizeRevalidationTargets(args.slice(1));
+  if (!normalized.ok) {
+    await sendAdminResponse(
+      message,
+      `Usage: \`!revalidatecodes [all|genshin|hsr|zzz]\`\nUnknown target(s): ${normalized.invalidTargets.join(', ')}`,
+    );
+    return;
+  }
+
+  await sendAdminResponse(
+    message,
+    `Starting manual promo code revalidation for: ${normalized.targets.join(', ')}...`,
+  );
+
+  try {
+    await runCodeRevalidation(normalized.targets);
+    await sendAdminResponse(
+      message,
+      `Manual promo code revalidation finished for: ${normalized.targets.join(', ')}.`,
+    );
+  } catch (error) {
+    logToFile(`Manual promo code revalidation failed: ${error.message}`, 'ERROR');
+    await sendAdminResponse(message, `Manual promo code revalidation failed: ${error.message}`);
+  }
 }
 
 export async function handleAdminMessageCommand({
   message,
   client,
-  pendingModerationSize,
   processGameCodes,
+  runCodeRevalidation,
   logToFile,
 }) {
   const args = message.content.trim().split(/\s+/u);
@@ -161,7 +432,7 @@ export async function handleAdminMessageCommand({
   }
 
   if (command === '!status') {
-    await handleStatusCommand(message, pendingModerationSize, logToFile);
+    await handleStatusCommand(message, logToFile);
     return true;
   }
 
@@ -182,6 +453,26 @@ export async function handleAdminMessageCommand({
 
   if (command === '!summon') {
     await handleSummonCommand(message, args, client);
+    return true;
+  }
+
+  if (command === '!redeemprobe') {
+    await handleRedeemProbeCommand(message, args, logToFile);
+    return true;
+  }
+
+  if (command === '!redditpreview') {
+    await handleRedditPreviewCommand(message, args, client, logToFile);
+    return true;
+  }
+
+  if (command === '!revalidatecodes') {
+    await handleRevalidateCodesCommand(message, args, runCodeRevalidation, logToFile);
+    return true;
+  }
+
+  if (command === '!notifyactivecodes' || command === '!notifycodes') {
+    await handleNotifyActiveCodesCommand(message, args, client, logToFile);
     return true;
   }
 
