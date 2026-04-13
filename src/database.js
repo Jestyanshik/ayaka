@@ -27,7 +27,18 @@ const SHEET_HEADERS = {
     'DeliveryStatus',
     'FailuresCount',
   ]],
-  redeemerAccounts: [['Discord username', 'Discord id', 'HoYoverse account name', 'Game', 'Server', 'Cookies', 'Added at', 'Last login']],
+  redeemerAccounts: [[
+    'Account ID',
+    'Discord username',
+    'Discord id',
+    'HoYoverse account name',
+    'Games',
+    'Server',
+    'Encrypted session',
+    'Added at',
+    'Updated at',
+    'Last login',
+  ]],
 };
 
 let sheetsClientPromise;
@@ -73,6 +84,19 @@ function formatAddedAt(date = new Date()) {
     `${pad(date.getDate())}.${pad(date.getMonth() + 1)}.${date.getFullYear()}`,
     `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`,
   ].join(' ');
+}
+
+function columnNumberToLetters(columnNumber) {
+  let value = Number(columnNumber);
+  let letters = '';
+
+  while (value > 0) {
+    const remainder = (value - 1) % 26;
+    letters = String.fromCharCode(65 + remainder) + letters;
+    value = Math.floor((value - 1) / 26);
+  }
+
+  return letters || 'A';
 }
 
 function isLikelyDiscordUserId(value) {
@@ -337,11 +361,7 @@ async function ensureSheetExists(sheets, spreadsheetId, sheetTitle) {
     : sheetTitle === SHEET_NAMES.RedeemerAccounts
       ? SHEET_HEADERS.redeemerAccounts
       : SHEET_HEADERS.codes;
-  const lastColumn = sheetTitle === SHEET_NAMES.RedeemerAccounts
-    ? 'H'
-    : sheetTitle === SHEET_NAMES.Subscribers
-      ? 'K'
-      : 'I';
+  const lastColumn = columnNumberToLetters(expectedHeaders[0]?.length || 1);
   const range = `${sheetTitle}!A1:${lastColumn}1`;
   const headerResponse = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
@@ -1585,23 +1605,45 @@ async function getRedeemerAccountRows() {
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${SHEET_NAMES.RedeemerAccounts}!A2:H`,
+      range: `${SHEET_NAMES.RedeemerAccounts}!A2:J`,
     }),
     { label: 'Read redeemer account rows' },
   ).catch(() => ({ data: {} }));
 
   const rows = response.data.values ?? [];
-  return rows.map((row, index) => ({
-    rowNumber: index + 2,
-    discordUsername: row[0]?.trim() || '',
-    discordId: row[1]?.trim() || '',
-    hoyoverseAccountName: row[2]?.trim() || '',
-    game: row[3]?.trim() || '',
-    server: row[4]?.trim() || '',
-    cookies: row[5]?.trim() || '',
-    addedAt: row[6]?.trim() || '',
-    lastLoginAt: row[7]?.trim() || '',
-  })).filter((row) => row.discordId);
+  return rows.map((row, index) => {
+    const isNewFormat = /^\d{15,20}-/u.test(row[0] || '') || row.length >= 9;
+
+    if (isNewFormat) {
+      return {
+        rowNumber: index + 2,
+        accountId: row[0]?.trim() || '',
+        discordUsername: row[1]?.trim() || '',
+        discordId: row[2]?.trim() || '',
+        hoyoverseAccountName: row[3]?.trim() || '',
+        games: row[4]?.trim() || '',
+        server: row[5]?.trim() || '',
+        sessionStateEnc: isEncryptedSessionCell(row[6]) ? row[6].trim() : '',
+        addedAt: row[7]?.trim() || '',
+        updatedAt: row[8]?.trim() || '',
+        lastLoginAt: row[9]?.trim() || '',
+      };
+    }
+
+    return {
+      rowNumber: index + 2,
+      accountId: '',
+      discordUsername: row[0]?.trim() || '',
+      discordId: row[1]?.trim() || '',
+      hoyoverseAccountName: row[2]?.trim() || '',
+      games: row[3]?.trim() || '',
+      server: row[4]?.trim() || '',
+      sessionStateEnc: isEncryptedSessionCell(row[5]) ? row[5].trim() : '',
+      addedAt: row[6]?.trim() || '',
+      updatedAt: '',
+      lastLoginAt: row[7]?.trim() || '',
+    };
+  }).filter((row) => row.discordId || row.accountId);
 }
 
 async function readLegacyRedeemerAccountSessions() {
@@ -1622,7 +1664,7 @@ async function readLegacyRedeemerAccountSessions() {
       ownerUserTag: row[2]?.trim() || '',
       label: row[3]?.trim() || '',
       server: row[5]?.trim() || '',
-      sessionStateEnc: row[6]?.trim() || '',
+      sessionStateEnc: isEncryptedSessionCell(row[6]) ? row[6].trim() : '',
       createdAt: row[7]?.trim() || '',
       updatedAt: row[8]?.trim() || '',
       lastLoginAt: row[9]?.trim() || '',
@@ -1659,41 +1701,66 @@ function formatRedeemerDateTime(value) {
   return `${parts.day} ${parts.month} ${parts.year} ${parts.hour}:${parts.minute}:${parts.second} GMT+3`;
 }
 
+function isEncryptedSessionCell(value) {
+  return /^\s*\{"v":\d+,"alg":"aes-256-gcm"/u.test(String(value || '').trim());
+}
+
+function formatRedeemerSessionCell(value) {
+  const normalized = String(value || '').trim();
+  if (!normalized) {
+    return '';
+  }
+
+  if (normalized.length <= 45_000) {
+    return normalized;
+  }
+
+  return `[stored locally; encrypted blob omitted from sheet; ${normalized.length} chars]`;
+}
+
 async function syncRedeemerAccountsSheet(accounts) {
   const { sheets, spreadsheetId } = await ensureSheetsReady();
-  const rows = accounts.flatMap((account) => {
-    const games = Array.isArray(account.games) && account.games.length > 0
-      ? account.games
-      : [''];
+  const existingRows = await getRedeemerAccountRows().catch(() => []);
+  const rows = accounts.map((account) => {
+    const gameLabels = (Array.isArray(account.games) ? account.games : [])
+      .map((game) => {
+        try {
+          return getRedeemGame(game).label;
+        } catch {
+          return String(game || '').trim();
+        }
+      })
+      .filter(Boolean);
 
-    return games.map((game) => ([
+    return [
+      account.id || '',
       account.ownerUserTag || '',
       account.ownerUserId || '',
       account.hoyoverseAccountName || '',
-      game ? getRedeemGame(game).label : '',
+      gameLabels.join(', '),
       account.server || '',
-      account.sessionStateEnc || '',
+      formatRedeemerSessionCell(account.sessionStateEnc),
       formatRedeemerDateTime(account.createdAt),
+      formatRedeemerDateTime(account.updatedAt),
       formatRedeemerDateTime(account.lastLoginAt),
-    ]));
+    ];
   });
 
-  await runGoogleRequest(
-    () => sheets.spreadsheets.values.clear({
-      spreadsheetId,
-      range: `${SHEET_NAMES.RedeemerAccounts}!A2:H`,
-    }),
-    { label: 'Clear redeemer account rows' },
-  );
-
   if (rows.length === 0) {
+    await runGoogleRequest(
+      () => sheets.spreadsheets.values.clear({
+        spreadsheetId,
+        range: `${SHEET_NAMES.RedeemerAccounts}!A2:J`,
+      }),
+      { label: 'Clear redeemer account rows' },
+    );
     return [];
   }
 
   await runGoogleRequest(
     () => sheets.spreadsheets.values.update({
       spreadsheetId,
-      range: `${SHEET_NAMES.RedeemerAccounts}!A2:H${rows.length + 1}`,
+      range: `${SHEET_NAMES.RedeemerAccounts}!A2:J${rows.length + 1}`,
       valueInputOption: 'RAW',
       requestBody: {
         values: rows,
@@ -1701,6 +1768,16 @@ async function syncRedeemerAccountsSheet(accounts) {
     }),
     { label: `Sync ${rows.length} redeemer account row(s)` },
   );
+
+  if (existingRows.length > rows.length) {
+    await runGoogleRequest(
+      () => sheets.spreadsheets.values.clear({
+        spreadsheetId,
+        range: `${SHEET_NAMES.RedeemerAccounts}!A${rows.length + 2}:J${existingRows.length + 1}`,
+      }),
+      { label: 'Trim stale redeemer account rows' },
+    );
+  }
 
   return rows;
 }

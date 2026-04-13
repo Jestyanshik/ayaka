@@ -303,6 +303,7 @@ async function handleHelpCommand(message) {
     '`!status` - show pending codes and subscribers',
     '`!subs` - show subscriber count and a short subscriber preview',
     '`!sheetscheck` - verify Google Sheets connectivity',
+    '`!dailylogin` - manually run the daily HoYoLab auto check-in job',
     '`!revalidatecodes [all|genshin|hsr|zzz]` - manually run promo code revalidation',
     '`!notifycodes [all|genshin|hsr|zzz]` - send all active codes to subscribers via DM',
     '`!postpending [all|genshin|hsr|zzz]` - post pending codes from Google Sheets to Discord',
@@ -416,10 +417,23 @@ async function handleRevalidateCodesCommand(message, args, runCodeRevalidation, 
   }
 }
 
+async function handleDailyLoginCommand(message, runDailyLogin, logToFile) {
+  await sendAdminResponse(message, 'Starting manual daily auto check-in...');
+
+  try {
+    await runDailyLogin();
+    await sendAdminResponse(message, 'Manual daily auto check-in finished.');
+  } catch (error) {
+    logToFile(`Manual daily auto check-in failed: ${error.message}`, 'ERROR');
+    await sendAdminResponse(message, `Manual daily auto check-in failed: ${error.message}`);
+  }
+}
+
 export async function handleAdminMessageCommand({
   message,
   client,
   processGameCodes,
+  runDailyLogin,
   runCodeRevalidation,
   logToFile,
 }) {
@@ -468,6 +482,11 @@ export async function handleAdminMessageCommand({
 
   if (command === '!revalidatecodes') {
     await handleRevalidateCodesCommand(message, args, runCodeRevalidation, logToFile);
+    return true;
+  }
+
+  if (command === '!dailylogin') {
+    await handleDailyLoginCommand(message, runDailyLogin, logToFile);
     return true;
   }
 

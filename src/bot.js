@@ -15,11 +15,12 @@ import {
   revalidateActiveHSRCodes,
   revalidateActiveZZZCodes,
 } from './redeemer/autoRedeem.js';
+import { runDailyAutoCheckIn } from './redeemer/autoCheckIn.js';
 
 const MODERATOR_USER_ID = '467396986279034881';
 const MSK_OFFSET_MS = 3 * 60 * 60 * 1000;
-const DAILY_REVALIDATION_HOUR = 12;
-const DAILY_REVALIDATION_MINUTE = 1;
+const DAILY_MAINTENANCE_HOUR = 8;
+const DAILY_MAINTENANCE_MINUTE = 0;
 
 function shorten(value, maxLength = 300) {
   if (!value) {
@@ -34,7 +35,7 @@ function shorten(value, maxLength = 300) {
 function getNextMoscowDailyRun(now = new Date()) {
   const moscowNow = new Date(now.getTime() + MSK_OFFSET_MS);
   const nextRunMoscow = new Date(moscowNow);
-  nextRunMoscow.setHours(DAILY_REVALIDATION_HOUR, DAILY_REVALIDATION_MINUTE, 0, 0);
+  nextRunMoscow.setHours(DAILY_MAINTENANCE_HOUR, DAILY_MAINTENANCE_MINUTE, 0, 0);
 
   if (nextRunMoscow <= moscowNow) {
     nextRunMoscow.setDate(nextRunMoscow.getDate() + 1);
@@ -57,7 +58,9 @@ export class DiscordBot {
     this.handleInteractions = this.handleInteractions.bind(this);
     this.handleMessageCreate = this.handleMessageCreate.bind(this);
     this.runCodeCheck = this.runCodeCheck.bind(this);
+    this.runDailyLogin = this.runDailyLogin.bind(this);
     this.runDailyCodeRevalidation = this.runDailyCodeRevalidation.bind(this);
+    this.runDailyMaintenance = this.runDailyMaintenance.bind(this);
     this.scheduleDailyCodeRevalidation = this.scheduleDailyCodeRevalidation.bind(this);
     this.codeCheckInProgress = false;
 
@@ -130,15 +133,30 @@ export class DiscordBot {
   scheduleDailyCodeRevalidation() {
     const nextRun = getNextMoscowDailyRun();
     const delayMs = Math.max(1_000, nextRun.getTime() - Date.now());
-    logToFile(`Scheduled daily code revalidation for ${nextRun.toISOString()} (12:01 MSK).`).catch(() => {});
+    logToFile(`Scheduled daily maintenance for ${nextRun.toISOString()} (08:00 MSK).`).catch(() => {});
 
     setTimeout(async () => {
       try {
-        await this.runDailyCodeRevalidation();
+        await this.runDailyMaintenance();
       } finally {
         this.scheduleDailyCodeRevalidation();
       }
     }, delayMs);
+  }
+
+  async runDailyLogin() {
+    await runDailyAutoCheckIn(logPromoRedeem);
+  }
+
+  async runDailyMaintenance() {
+    try {
+      logToFile('Starting daily maintenance: auto check-in + promo code revalidation...').catch(() => {});
+      await this.runDailyLogin();
+    } catch (error) {
+      logToFile(`Daily auto check-in failed: ${error.message}`, 'ERROR').catch(() => {});
+    }
+
+    await this.runDailyCodeRevalidation();
   }
 
   async runDailyCodeRevalidation(targets = ['genshin', 'hsr', 'zzz']) {
@@ -260,6 +278,7 @@ export class DiscordBot {
       '!status',
       '!subs',
       '!sheetscheck',
+      '!dailylogin',
       '!revalidatecodes',
       '!help',
       '!redeemprobe',
@@ -285,6 +304,7 @@ export class DiscordBot {
       message,
       client: this.client,
       processGameCodes: (job) => this.processGameCodes(job),
+      runDailyLogin: () => this.runDailyLogin(),
       runCodeRevalidation: (targets) => this.runDailyCodeRevalidation(targets),
       logToFile,
     });

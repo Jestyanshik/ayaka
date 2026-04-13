@@ -23,6 +23,20 @@ const CONNECT_RETRY_DELAY_MS = 1_500;
 const CONNECT_RETRY_COUNT = 5;
 const VERIFY_URL = 'https://passport-api-sg.hoyoverse.com/account/ma-passport/token/verifyCookieToken';
 const DEFAULT_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36';
+const HYDRATION_DELAY_MS = 1_500;
+const HOYOLAB_ROOT_URL = 'https://www.hoyolab.com/';
+const HOYOLAB_ACT_ROOT_URL = 'https://act.hoyolab.com/';
+const CHECK_IN_PAGE_URLS = {
+  genshin: 'https://act.hoyolab.com/ys/event/signin-sea-v3/index.html?act_id=e202102251931481',
+  hsr: 'https://act.hoyolab.com/bbs/event/signin/hkrpg/index.html?act_id=e202303301540311',
+  zzz: 'https://act.hoyolab.com/bbs/event/signin/zzz/index.html?act_id=e202406031448091',
+};
+const REDEEM_PAGE_URLS = {
+  genshin: 'https://genshin.hoyoverse.com/en/gift',
+  hsr: 'https://hsr.hoyoverse.com/gift',
+  zzz: 'https://zenless.hoyoverse.com/redemption',
+};
+const BLANK_POPUP_CLOSE_DELAY_MS = 1500;
 
 function parseCliArgs(argv) {
   const args = new Map();
@@ -168,11 +182,81 @@ function buildCookieSummary(storageState) {
     'account_id_v2',
   ]);
   const matchedCookies = cookies.filter((cookie) => authCookieNames.has(cookie.name) && String(cookie.value || '').trim());
+  const hoyolabCookieNames = [...new Set(
+    cookies
+      .filter((cookie) => /(^|\.)hoyolab\.com$/iu.test(String(cookie.domain || '').replace(/^\./u, '').toLowerCase()))
+      .map((cookie) => cookie.name)
+      .filter(Boolean),
+  )].sort();
 
   return {
     hasAuthCookies: matchedCookies.length > 0,
     matchedCookieNames: [...new Set(matchedCookies.map((cookie) => cookie.name))].sort(),
+    hasHoYoLabCookies: hoyolabCookieNames.length > 0,
+    hoyolabCookieNames,
   };
+}
+
+function uniqueUrls(values) {
+  const seen = new Set();
+  const result = [];
+
+  for (const value of values) {
+    const url = String(value || '').trim();
+    if (!url || seen.has(url)) {
+      continue;
+    }
+
+    seen.add(url);
+    result.push(url);
+  }
+
+  return result;
+}
+
+function buildHydrationUrls(games = []) {
+  const normalizedGames = [...new Set(
+    (Array.isArray(games) ? games : [])
+      .map((game) => String(game || '').trim().toLowerCase())
+      .filter(Boolean),
+  )];
+
+  return uniqueUrls([
+    HOYOLAB_ROOT_URL,
+    HOYOLAB_ACT_ROOT_URL,
+    ...normalizedGames.map((gameKey) => CHECK_IN_PAGE_URLS[gameKey]).filter(Boolean),
+    ...normalizedGames.map((gameKey) => REDEEM_PAGE_URLS[gameKey]).filter(Boolean),
+  ]);
+}
+
+async function hydrateAccountSession({
+  context,
+  page = null,
+  games = [],
+  onStep = () => {},
+}) {
+  const targetPage = page || await context.newPage();
+  const hydrationUrls = buildHydrationUrls(games);
+
+  for (const url of hydrationUrls) {
+    try {
+      onStep(`Hydrating session via ${url}`);
+      await targetPage.goto(url, {
+        waitUntil: 'domcontentloaded',
+        timeout: 60_000,
+      });
+      await targetPage.waitForTimeout(HYDRATION_DELAY_MS);
+    } catch (error) {
+      onStep(`Hydration warning for ${url}: ${error.message}`);
+    }
+  }
+
+  return context.storageState();
+}
+
+function hasHoYoLabCookies(storageState) {
+  const cookies = Array.isArray(storageState?.cookies) ? storageState.cookies : [];
+  return cookies.some((cookie) => /(^|\.)hoyolab\.com$/iu.test(String(cookie.domain || '').replace(/^\./u, '').toLowerCase()));
 }
 
 function buildCookieHeader(storageState, url) {
@@ -202,7 +286,7 @@ async function verifyHoYoverseSession(storageState) {
   if (!cookieHeader) {
     return {
       ok: false,
-      message: 'Required auth cookies were not found yet.',
+      message: 'Waiting for HoYoverse API cookies to appear after HoYoLab login.',
     };
   }
 
@@ -247,6 +331,14 @@ async function waitForManualLogin({ context, page, timeoutMs }) {
     const cookieSummary = buildCookieSummary(storageState);
 
     if (cookieSummary.hasAuthCookies) {
+      if (cookieSummary.hasHoYoLabCookies) {
+        return {
+          storageState,
+          matchedCookieNames: cookieSummary.matchedCookieNames,
+          accountName: '',
+        };
+      }
+
       const verification = await verifyHoYoverseSession(storageState);
       if (verification.ok) {
         return {
@@ -257,7 +349,10 @@ async function waitForManualLogin({ context, page, timeoutMs }) {
       }
 
       if (Date.now() - lastStatusLogAt >= 5_000) {
-        console.log(`Auth cookies found, waiting for valid session... ${verification.message || 'not ready yet'}`);
+        const hoyolabDetails = cookieSummary.hoyolabCookieNames.length > 0
+          ? ` | HoYoLab cookies: ${cookieSummary.hoyolabCookieNames.join(', ')}`
+          : '';
+        console.log(`Auth cookies found, waiting for valid session... ${verification.message || 'not ready yet'}${hoyolabDetails}`);
         lastStatusLogAt = Date.now();
       }
     }
@@ -269,7 +364,7 @@ async function waitForManualLogin({ context, page, timeoutMs }) {
     await page.waitForTimeout(POLL_INTERVAL_MS);
   }
 
-  throw new Error('Timed out while waiting for HoYoverse login cookies.');
+  throw new Error('Timed out while waiting for HoYoLab login cookies.');
 }
 
 async function fetchBootstrap(connectUrl) {
@@ -316,6 +411,52 @@ async function uploadEncryptedSession({ uploadUrl, payload }) {
   throw new Error(lastError?.cause?.message || lastError?.message || 'Upload failed.');
 }
 
+function watchBlankPopups(context, primaryPage) {
+  context.on('page', (popup) => {
+    if (popup === primaryPage) {
+      return;
+    }
+
+    setTimeout(async () => {
+      try {
+        if (popup.isClosed()) {
+          return;
+        }
+
+        const url = popup.url();
+        if (!url || url === 'about:blank') {
+          await popup.close().catch(() => {});
+          await primaryPage.bringToFront().catch(() => {});
+        }
+      } catch {
+        // ignore popup cleanup failures
+      }
+    }, BLANK_POPUP_CLOSE_DELAY_MS);
+  });
+}
+
+async function forceSingleTabLoginFlow(context) {
+  await context.addInitScript(() => {
+    const nativeWindowOpen = window.open.bind(window);
+
+    window.open = function patchedWindowOpen(url, target, features) {
+      const normalizedUrl = String(url || '').trim();
+      const normalizedTarget = String(target || '').trim().toLowerCase();
+
+      if (!normalizedUrl || normalizedUrl === 'about:blank') {
+        return window;
+      }
+
+      if (!normalizedTarget || normalizedTarget === '_blank') {
+        window.location.assign(normalizedUrl);
+        return window;
+      }
+
+      return nativeWindowOpen(url, target, features);
+    };
+  });
+}
+
 async function main() {
   const args = parseCliArgs(process.argv.slice(2));
   const connectUrl = normalizeConnectUrl(args.get('connect'));
@@ -336,25 +477,40 @@ async function main() {
 
   try {
     const context = await browser.newContext();
+    await forceSingleTabLoginFlow(context);
     const page = await context.newPage();
+    watchBlankPopups(context, page);
     await page.goto(bootstrap.loginUrl, {
       waitUntil: 'domcontentloaded',
       timeout: 60_000,
     });
 
-    console.log('Browser opened. Log in on the official HoYoverse page and complete any captcha.');
+    console.log('Browser opened. Log in on the official HoYoLab page and complete any captcha if it appears.');
     const { storageState, matchedCookieNames, accountName } = await waitForManualLogin({
       context,
       page,
       timeoutMs: DEFAULT_TIMEOUT_MS,
     });
 
+    console.log(`Hydrating session coverage for games: ${(bootstrap.games || []).join(', ') || bootstrap.loginGame}`);
+    const hydratedStorageState = await hydrateAccountSession({
+      context,
+      page,
+      games: bootstrap.games || [bootstrap.loginGame],
+      onStep: (message) => {
+        console.log(message);
+      },
+    });
+    if (!hasHoYoLabCookies(hydratedStorageState || storageState)) {
+      throw new Error('HoYoLab cookies were not captured. Open hoyolab.com in the same browser session, confirm you are signed in, and run the helper again.');
+    }
+
     console.log(`Login cookies detected: ${matchedCookieNames.join(', ')}`);
     if (accountName) {
-      console.log(`Verified HoYoverse account: ${accountName}`);
+      console.log(`Verified HoYoLab account: ${accountName}`);
     }
     const transportEnvelope = encryptTransportPayload({
-      storageState,
+      storageState: hydratedStorageState || storageState,
       capturedAt: new Date().toISOString(),
       games: bootstrap.games,
       server: bootstrap.server || '',

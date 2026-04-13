@@ -120,6 +120,10 @@ function isLiveCodeClassification(classification) {
   return new Set(['success', 'already_redeemed']).has(normalizeStatus(classification));
 }
 
+function shouldRetryWithAnotherValidationAccount(classification) {
+  return normalizeStatus(classification) === 'not_authenticated';
+}
+
 function sleep(ms) {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
@@ -264,6 +268,96 @@ async function redeemCodeWithCooldownRetry({
   });
 }
 
+async function runValidationAttempt({
+  gameType,
+  account,
+  code,
+  logPrefix,
+  logToFile = () => {},
+}) {
+  const onStep = (message) => {
+    logToFile(`${logPrefix}: code=${code} account=${account.id} | ${message}`);
+  };
+
+  if (gameType === CONSTS.Games.Genshin_Impact) {
+    return redeemGenshinCodeWithCooldownRetry({
+      accountId: account.id,
+      code,
+      onStep,
+      logToFile,
+    });
+  }
+
+  return redeemCodeWithCooldownRetry({
+    gameType,
+    accountId: account.id,
+    code,
+    server: account.server || '',
+    onStep,
+    logToFile,
+  });
+}
+
+async function findValidationAttempt({
+  gameType,
+  accounts,
+  code,
+  logPrefix,
+  resultPrefix,
+  failurePrefix,
+  logToFile = () => {},
+}) {
+  let fallbackAttempt = null;
+  const attemptedAccountIds = [];
+
+  for (const account of accounts) {
+    attemptedAccountIds.push(account.id);
+
+    try {
+      const result = await runValidationAttempt({
+        gameType,
+        account,
+        code,
+        logPrefix,
+        logToFile,
+      });
+      const attempt = { account, result, attemptedAccountIds: [...attemptedAccountIds] };
+
+      logToFile(
+        `${resultPrefix}: code=${code} account=${account.id} classification=${result.classification} text=${result.result?.text || '(empty)'}`,
+      );
+
+      if (!fallbackAttempt) {
+        fallbackAttempt = attempt;
+      }
+
+      if (shouldRetryWithAnotherValidationAccount(result.classification)) {
+        logToFile(
+          `Stored session looks expired for account ${account.id}. Trying another linked account for validation before finalizing code ${code}.`,
+        );
+        continue;
+      }
+
+      return attempt;
+    } catch (error) {
+      logToFile(`${failurePrefix}: code=${code} account=${account.id} error=${error.message}`, 'ERROR');
+
+      if (!fallbackAttempt) {
+        fallbackAttempt = {
+          account,
+          result: {
+            classification: 'error',
+            result: { text: error.message },
+          },
+          attemptedAccountIds: [...attemptedAccountIds],
+        };
+      }
+    }
+  }
+
+  return fallbackAttempt;
+}
+
 function pickPreferredValidationAccount(accounts) {
   return accounts.find((account) => account.hoyoverseAccountName === 'U****lH')
     || accounts[0]
@@ -405,18 +499,26 @@ async function processGenshinRows(rows, logToFile = () => {}) {
 }
 
 export async function validateGenshinCodeWithPrimaryAccount(code, logToFile = () => {}) {
-  const validationAccount = await getPrimaryGenshinValidationAccount();
-  if (!validationAccount) {
+  const accounts = await getAccountsForGame('genshin');
+  if (accounts.length === 0) {
     throw new Error('No configured Genshin redeemer accounts with stored sessions.');
   }
-  const validationResult = await redeemGenshinCodeWithCooldownRetry({
-    accountId: validationAccount.id,
+  const orderedAccounts = sortAccountsForProcessing(accounts, pickPreferredValidationAccount(accounts)?.id || '');
+  const attempt = await findValidationAttempt({
+    gameType: CONSTS.Games.Genshin_Impact,
+    accounts: orderedAccounts,
     code,
-    onStep: (message) => {
-      logToFile(`Validation step: code=${code} account=${validationAccount.id} | ${message}`);
-    },
+    logPrefix: 'Validation step',
+    resultPrefix: 'Validation result',
+    failurePrefix: 'Validation failed',
     logToFile,
   });
+  const validationAccount = attempt?.account;
+  const validationResult = attempt?.result;
+
+  if (!validationAccount || !validationResult) {
+    throw new Error('Genshin validation could not run because no linked account produced a result.');
+  }
 
   return {
     accountId: validationAccount.id,
@@ -428,21 +530,27 @@ export async function validateGenshinCodeWithPrimaryAccount(code, logToFile = ()
 }
 
 async function validateDirectRedeemCodeWithPrimaryAccount(gameType, code, logToFile = () => {}) {
-  const validationAccount = await getPrimaryValidationAccount(gameType);
-  if (!validationAccount) {
+  const gameKey = getGameKey(gameType);
+  const accounts = await getAccountsForGame(gameKey);
+  if (accounts.length === 0) {
     throw new Error(`No configured ${getGameKey(gameType)} redeemer accounts with stored sessions.`);
   }
-
-  const result = await redeemCodeWithCooldownRetry({
+  const orderedAccounts = sortAccountsForProcessing(accounts, pickPreferredValidationAccountForGame(accounts, gameKey)?.id || '');
+  const attempt = await findValidationAttempt({
     gameType,
-    accountId: validationAccount.id,
+    accounts: orderedAccounts,
     code,
-    server: validationAccount.server || '',
-    onStep: (message) => {
-      logToFile(`Validation step: code=${code} account=${validationAccount.id} | ${message}`);
-    },
+    logPrefix: 'Validation step',
+    resultPrefix: 'Validation result',
+    failurePrefix: 'Validation failed',
     logToFile,
   });
+  const validationAccount = attempt?.account;
+  const result = attempt?.result;
+
+  if (!validationAccount || !result) {
+    throw new Error(`${gameKey} validation could not run because no linked account produced a result.`);
+  }
 
   return {
     accountId: validationAccount.id,
@@ -483,7 +591,6 @@ export async function prepareGenshinRowsForPublication(rows, logToFile = () => {
   }
 
   const validationAccount = pickPreferredValidationAccount(genshinAccounts);
-  const otherAccounts = genshinAccounts.filter((account) => account.id !== validationAccount?.id);
   const rowsToPost = [];
   const rowNumbersToDelete = [];
   const rowNumbersToFinalize = [];
@@ -491,28 +598,21 @@ export async function prepareGenshinRowsForPublication(rows, logToFile = () => {
 
   for (const row of rows) {
     logToFile(`Auto-redeem started for Genshin code ${row.code} using validation account ${validationAccount.id}.`);
+    const orderedAccounts = sortAccountsForProcessing(genshinAccounts, validationAccount?.id || '');
+    const validationAttempt = await findValidationAttempt({
+      gameType: CONSTS.Games.Genshin_Impact,
+      accounts: orderedAccounts,
+      code: row.code,
+      logPrefix: 'Auto-redeem step',
+      resultPrefix: 'Auto-redeem result',
+      failurePrefix: 'Auto-redeem failed',
+      logToFile,
+    });
 
-    let validationClassification = 'unknown';
-    let validationText = '';
-
-    try {
-      const validationResult = await redeemGenshinCodeWithCooldownRetry({
-        accountId: validationAccount.id,
-        code: row.code,
-        onStep: (message) => {
-          logToFile(`Auto-redeem step: code=${row.code} account=${validationAccount.id} | ${message}`);
-        },
-        logToFile,
-      });
-
-      validationClassification = validationResult.classification;
-      validationText = validationResult.result?.text || '';
-      logToFile(`Auto-redeem result: code=${row.code} account=${validationAccount.id} classification=${validationClassification} text=${validationText || '(empty)'}`);
-    } catch (error) {
-      validationClassification = 'error';
-      validationText = error.message;
-      logToFile(`Auto-redeem failed: code=${row.code} account=${validationAccount.id} error=${error.message}`, 'ERROR');
-    }
+    const validationClassification = validationAttempt?.result?.classification || 'unknown';
+    const validationText = validationAttempt?.result?.result?.text || '';
+    const attemptedAccountIds = new Set(validationAttempt?.attemptedAccountIds || [validationAccount.id]);
+    const otherAccounts = genshinAccounts.filter((account) => !attemptedAccountIds.has(account.id));
 
     const validationState = mapValidationState(validationClassification);
     validationUpdates.push({
@@ -593,7 +693,6 @@ async function prepareDirectRowsForPublication(gameType, rows, logToFile = () =>
   }
 
   const validationAccount = pickPreferredValidationAccountForGame(accounts, gameKey);
-  const otherAccounts = accounts.filter((account) => account.id !== validationAccount?.id);
   const rowsToPost = [];
   const rowNumbersToDelete = [];
   const rowNumbersToFinalize = [];
@@ -601,30 +700,21 @@ async function prepareDirectRowsForPublication(gameType, rows, logToFile = () =>
 
   for (const row of rows) {
     logToFile(`Auto-redeem started for ${gameKey.toUpperCase()} code ${row.code} using validation account ${validationAccount.id}.`);
+    const orderedAccounts = sortAccountsForProcessing(accounts, validationAccount?.id || '');
+    const validationAttempt = await findValidationAttempt({
+      gameType,
+      accounts: orderedAccounts,
+      code: row.code,
+      logPrefix: 'Auto-redeem step',
+      resultPrefix: 'Auto-redeem result',
+      failurePrefix: 'Auto-redeem failed',
+      logToFile,
+    });
 
-    let validationClassification = 'unknown';
-    let validationText = '';
-
-    try {
-      const validationResult = await redeemCodeWithCooldownRetry({
-        gameType,
-        accountId: validationAccount.id,
-        code: row.code,
-        server: validationAccount.server || '',
-        onStep: (message) => {
-          logToFile(`Auto-redeem step: code=${row.code} account=${validationAccount.id} | ${message}`);
-        },
-        logToFile,
-      });
-
-      validationClassification = validationResult.classification;
-      validationText = validationResult.result?.text || '';
-      logToFile(`Auto-redeem result: code=${row.code} account=${validationAccount.id} classification=${validationClassification} text=${validationText || '(empty)'}`);
-    } catch (error) {
-      validationClassification = 'error';
-      validationText = error.message;
-      logToFile(`Auto-redeem failed: code=${row.code} account=${validationAccount.id} error=${error.message}`, 'ERROR');
-    }
+    const validationClassification = validationAttempt?.result?.classification || 'unknown';
+    const validationText = validationAttempt?.result?.result?.text || '';
+    const attemptedAccountIds = new Set(validationAttempt?.attemptedAccountIds || [validationAccount.id]);
+    const otherAccounts = accounts.filter((account) => !attemptedAccountIds.has(account.id));
 
     const validationState = mapValidationState(validationClassification);
     validationUpdates.push({

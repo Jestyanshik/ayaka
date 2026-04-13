@@ -78,7 +78,14 @@ export async function runParserScript() {
       );
 
       if (stderr?.trim()) {
-        console.warn(`[parser stderr via ${candidate.command}] ${stderr.trim()}`);
+        for (const line of stderr.split(/\r?\n/u).map((entry) => entry.trim()).filter(Boolean)) {
+          if (line.startsWith('[WARN]')) {
+            console.warn(`[parser warn via ${candidate.command}] ${line}`);
+            continue;
+          }
+
+          console.warn(`[parser stderr via ${candidate.command}] ${line}`);
+        }
       }
 
       const payload = parseParserStdout(stdout);

@@ -7,6 +7,7 @@ import { logToFile } from '../logger.js';
 import { listRedeemerAccounts, upsertRedeemerAccount } from './accountStore.js';
 import { getRedeemGame } from './constants.js';
 import { loadPlaywright } from './playwrightLoader.js';
+import { hasHoYoLabCookies, hydrateAccountSession } from './sessionHydration.js';
 import {
   decryptTransportPayload,
   getRedeemerHelperPublicKey,
@@ -16,6 +17,7 @@ import {
 const pendingConnectRequests = new Map();
 let connectRequestsLoaded = false;
 let connectRequestsWriteQueue = Promise.resolve();
+const BLANK_POPUP_CLOSE_DELAY_MS = 1500;
 
 function nowMs() {
   return Date.now();
@@ -62,6 +64,31 @@ function sanitizeServerSegment(value) {
     .replace(/^-+|-+$/gu, '');
 
   return normalized || 'unknown';
+}
+
+function normalizeGames(games) {
+  return [...new Set(
+    (Array.isArray(games) ? games : [])
+      .map((game) => String(game || '').trim().toLowerCase())
+      .filter(Boolean),
+  )].sort();
+}
+
+function findExistingOwnedAccount({ userId, games, server, existingAccounts }) {
+  const normalizedGames = normalizeGames(games);
+  const normalizedServer = String(server || '').trim().toLowerCase();
+
+  return (Array.isArray(existingAccounts) ? existingAccounts : []).find((account) => {
+    if (String(account.ownerUserId || '') !== String(userId || '')) {
+      return false;
+    }
+
+    const accountGames = normalizeGames(account.games);
+    const accountServer = String(account.server || '').trim().toLowerCase();
+    return accountServer === normalizedServer
+      && accountGames.length === normalizedGames.length
+      && accountGames.every((game, index) => game === normalizedGames[index]);
+  }) || null;
 }
 
 function buildGeneratedAccountAlias({ userId, userTag, games, server, existingAccounts }) {
@@ -179,14 +206,22 @@ export async function createRedeemConnectRequest({
   const token = crypto.randomBytes(24).toString('hex');
   const normalizedGames = Array.isArray(games) && games.length > 0 ? [...new Set(games)] : [game];
   const existingAccounts = await listRedeemerAccounts().catch(() => []);
-  const resolvedAccountAlias = String(accountAlias || '').trim() || buildGeneratedAccountAlias({
+  const existingOwnedAccount = findExistingOwnedAccount({
     userId,
-    userTag,
     games: normalizedGames,
     server,
     existingAccounts,
   });
-  const accountId = buildOwnedAccountId(userId, resolvedAccountAlias);
+  const resolvedAccountAlias = String(accountAlias || '').trim()
+    || existingOwnedAccount?.label
+    || buildGeneratedAccountAlias({
+      userId,
+      userTag,
+      games: normalizedGames,
+      server,
+      existingAccounts,
+    });
+  const accountId = existingOwnedAccount?.id || buildOwnedAccountId(userId, resolvedAccountAlias);
   const request = {
     token,
     userId,
@@ -236,7 +271,7 @@ function buildConnectBootstrap(request) {
     server: request.server || '',
     loginGame: loginGame.key,
     loginGameLabel: loginGame.label,
-    loginUrl: loginGame.redeemUrl,
+    loginUrl: loginGame.loginUrl || loginGame.redeemUrl,
     expiresAt: request.expiresAt,
     uploadUrl: `${buildRedeemConnectUrl(request.token)}/upload`,
     publicKeyPem: getRedeemerHelperPublicKey(),
@@ -355,6 +390,31 @@ async function waitForAuthPopup(context, timeoutMs = 8_000) {
   }
 }
 
+function watchBlankPopups(context, primaryPage, onStep = () => {}) {
+  context.on('page', (popup) => {
+    if (popup === primaryPage) {
+      return;
+    }
+
+    setTimeout(async () => {
+      try {
+        if (popup.isClosed()) {
+          return;
+        }
+
+        const url = popup.url();
+        if (!url || url === 'about:blank') {
+          await popup.close().catch(() => {});
+          await primaryPage.bringToFront().catch(() => {});
+          onStep('Closed a stray about:blank popup and returned focus to the login page.');
+        }
+      } catch {
+        // ignore popup cleanup failures
+      }
+    }, BLANK_POPUP_CLOSE_DELAY_MS);
+  });
+}
+
 async function describeLoginSurface(page) {
   const contexts = [page, ...page.frames()];
   const lines = [];
@@ -411,6 +471,7 @@ async function saveDebugArtifacts(page, prefix, onStep = () => {}) {
 
 async function loginWithCredentials({
   gameKey,
+  games = [gameKey],
   login,
   password,
   onStep = () => {},
@@ -423,6 +484,7 @@ async function loginWithCredentials({
   try {
     const context = await browser.newContext();
     const page = await context.newPage();
+    watchBlankPopups(context, page, onStep);
     page.on('response', async (response) => {
       const url = response.url();
       if (!/webLoginByPassword/iu.test(url)) {
@@ -440,13 +502,14 @@ async function loginWithCredentials({
         }
       }
     });
-    onStep(`Opening redeem page: ${game.redeemUrl}`);
+    const loginUrl = game.loginUrl || game.redeemUrl;
+    onStep(`Opening HoYoLab login page: ${loginUrl}`);
 
-    await page.goto(game.redeemUrl, {
+    await page.goto(loginUrl, {
       waitUntil: 'domcontentloaded',
       timeout: 60_000,
     });
-    onStep(`Redeem page loaded. Title: ${await page.title().catch(() => 'unknown')}`);
+    onStep(`Login page loaded. Title: ${await page.title().catch(() => 'unknown')}`);
 
     await page.waitForTimeout(1_500);
 
@@ -533,7 +596,7 @@ async function loginWithCredentials({
       throw new Error('Automatic login is blocked by HoYoverse captcha. Use manual login to refresh the session cookies.');
     }
 
-    const storageState = await context.storageState();
+    let storageState = await context.storageState();
     const hasSessionCookies = storageState.cookies.some((cookie) => (
       /hoyoverse|mihoyo|hoyo/iu.test(cookie.domain)
     ));
@@ -543,6 +606,18 @@ async function loginWithCredentials({
     if (!hasSessionCookies || passwordFieldStillVisible) {
       await saveDebugArtifacts(authPage, 'login-incomplete', onStep);
       throw new Error('Login did not complete. It may require captcha, 2FA, or updated selectors.');
+    }
+
+    onStep(`Hydrating session coverage for games: ${games.join(', ')}`);
+    storageState = await hydrateAccountSession({
+      context,
+      page: authPage,
+      games,
+      onStep,
+    });
+
+    if (!hasHoYoLabCookies(storageState)) {
+      throw new Error('HoYoLab cookies were not captured. Open hoyolab.com in the same browser session, confirm you are signed in, and try reconnecting again.');
     }
 
     return storageState;
@@ -576,16 +651,16 @@ function renderConnectPage({ request, errorMessage = '', successMessage = '' }) 
         <pre>${escapeHtml(helperCommand)}</pre>
       </div>
       <form method="post" id="connect-form">
-        <label>HoYoverse login
+        <label>HoYoLab login
           <input type="text" name="login" autocomplete="username" required />
         </label>
-        <label>HoYoverse password
+        <label>HoYoLab password
           <input type="password" name="password" autocomplete="current-password" required />
         </label>
         <button type="submit" id="connect-submit">Connect account</button>
       </form>
       <div id="connect-progress" class="status progress hidden">Connecting account... This can take up to a minute. Please do not close the page.</div>
-      <p class="hint">Credentials are used only for this login attempt. The bot stores only encrypted session cookies.</p>
+      <p class="hint">Credentials are used only for this login attempt. The bot stores only encrypted session cookies for redeem and HoYoLab check-in.</p>
     `;
 
   return `<!doctype html>
@@ -618,7 +693,7 @@ function renderConnectPage({ request, errorMessage = '', successMessage = '' }) 
 <body>
   <div class="card">
     <h1>${escapeHtml(title)}</h1>
-    <p>Use this page to connect your HoYoverse account for automatic promo code redemption.</p>
+    <p>Use this page to connect your HoYoLab session for automatic promo code redemption and HoYoLab daily check-in.</p>
       <div class="meta">
         <div><strong>Discord user:</strong> ${escapeHtml(request.userTag)}</div>
         <div><strong>Games:</strong> ${escapeHtml(gameLabels.join(', '))}</div>
@@ -694,6 +769,7 @@ export function registerRedeemConnectRoutes(app) {
     try {
       const storageState = await loginWithCredentials({
         gameKey: request.game,
+        games: request.games,
         login,
         password,
         onStep: (message) => {

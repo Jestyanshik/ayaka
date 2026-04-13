@@ -6,6 +6,7 @@ import { logToFile } from './logger.js';
 import { upsertRedeemerAccount } from './redeemer/accountStore.js';
 import { getRedeemGame, REDEEM_GAME_KEYS } from './redeemer/constants.js';
 import { loadPlaywright } from './redeemer/playwrightLoader.js';
+import { hasHoYoLabCookies, hydrateAccountSession } from './redeemer/sessionHydration.js';
 
 function parseArgs(argv) {
   const args = {
@@ -87,21 +88,31 @@ async function main() {
   const page = await context.newPage();
 
   console.log('');
-  console.log(`Opening ${game.label} redeem page for manual login...`);
-  console.log(`URL: ${game.redeemUrl}`);
+  console.log(`Opening ${game.label} HoYoLab page for manual login...`);
+  console.log(`URL: ${game.loginUrl || game.redeemUrl}`);
   console.log('1. Log in manually in the opened browser window.');
-  console.log('2. Make sure the redeem page is fully loaded under your account.');
+  console.log('2. Make sure the HoYoLab page is fully loaded under your account.');
   console.log('3. Return here and press Enter. The encrypted session cookies will be saved to Google Sheets.');
   console.log('');
 
-  await page.goto(game.redeemUrl, {
+  await page.goto(game.loginUrl || game.redeemUrl, {
     waitUntil: 'domcontentloaded',
     timeout: 60_000,
   });
 
-  await waitForEnter('Press Enter after login is complete and the redeem page is visible...');
+  await waitForEnter('Press Enter after login is complete and the HoYoLab page is visible...');
 
-  const storageState = await context.storageState();
+  const storageState = await hydrateAccountSession({
+    context,
+    page,
+    games: REDEEM_GAME_KEYS,
+    onStep: (message) => {
+      console.log(message);
+    },
+  });
+  if (!hasHoYoLabCookies(storageState)) {
+    throw new Error('HoYoLab cookies were not captured. Open hoyolab.com in the same browser session, confirm login there, and retry saving the session.');
+  }
 
   const account = await upsertRedeemerAccount({
     accountId: args.accountId,
@@ -112,7 +123,7 @@ async function main() {
 
   await browser.close();
 
-  logToFile(`Saved HoYoverse redeem session for account ${account.id} (${game.key}).`);
+  logToFile(`Saved HoYoLab session for account ${account.id} (${game.key}) with redeem + HoYoLab coverage.`);
   console.log('');
   console.log('Session saved successfully.');
   console.log(`Account ID: ${account.id}`);

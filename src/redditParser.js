@@ -157,17 +157,66 @@ function normalizeImageCandidateUrl(url) {
 
   try {
     const parsed = new URL(decodeHtmlEntities(raw));
-    if (parsed.hostname === 'preview.redd.it') {
-      parsed.hostname = 'i.redd.it';
-      parsed.search = '';
-    } else if (parsed.hostname.endsWith('redd.it')) {
+    if (parsed.hostname === 'i.redd.it') {
       parsed.search = '';
     }
 
     return parsed.toString();
   } catch {
-    return decodeHtmlEntities(raw).split('?')[0];
+    return decodeHtmlEntities(raw);
   }
+}
+
+function getImageDedupKey(url) {
+  const normalized = normalizeImageCandidateUrl(url);
+  if (!normalized) {
+    return '';
+  }
+
+  try {
+    const parsed = new URL(normalized);
+    const host = parsed.hostname.toLowerCase();
+    const pathname = parsed.pathname || '/';
+
+    if (
+      host === 'preview.redd.it'
+      || host === 'external-preview.redd.it'
+      || host === 'i.redd.it'
+    ) {
+      return `i.redd.it${pathname}`;
+    }
+
+    if (/\.(?:png|jpe?g|gif|webp|bmp|avif)$/iu.test(pathname)) {
+      return `${host}${pathname}`;
+    }
+
+    return normalized;
+  } catch {
+    return normalized;
+  }
+}
+
+function getImageDownloadUrls(url) {
+  const normalized = normalizeImageCandidateUrl(url);
+  if (!normalized) {
+    return [];
+  }
+
+  const candidates = [normalized];
+
+  try {
+    const parsed = new URL(normalized);
+    if (parsed.hostname === 'preview.redd.it') {
+      const directImage = new URL(parsed.toString());
+      directImage.hostname = 'i.redd.it';
+      directImage.search = '';
+      candidates.push(directImage.toString());
+    }
+  } catch {
+    // Ignore malformed fallback candidates and keep the normalized URL.
+  }
+
+  return uniqueUrls(candidates);
 }
 
 function sortAndFilterImageCandidates(candidates) {
@@ -194,7 +243,20 @@ function sortAndFilterImageCandidates(candidates) {
   ));
 
   const finalList = filtered.length > 0 ? filtered : sorted;
-  return [...new Set(finalList.map((candidate) => candidate.url))];
+  const seenKeys = new Set();
+  const deduped = [];
+
+  for (const candidate of finalList) {
+    const key = getImageDedupKey(candidate.url);
+    if (!key || seenKeys.has(key)) {
+      continue;
+    }
+
+    seenKeys.add(key);
+    deduped.push(candidate.url);
+  }
+
+  return deduped;
 }
 
 function uniqueUrls(values) {
@@ -208,6 +270,24 @@ function uniqueUrls(values) {
     }
 
     seen.add(url);
+    result.push(url);
+  }
+
+  return result;
+}
+
+function uniqueImageUrls(values) {
+  const seen = new Set();
+  const result = [];
+
+  for (const value of values) {
+    const url = normalizeImageCandidateUrl(value);
+    const key = getImageDedupKey(url);
+    if (!url || !key || seen.has(key)) {
+      continue;
+    }
+
+    seen.add(key);
     result.push(url);
   }
 
@@ -605,11 +685,22 @@ async function requestRedditOAuthJson(pathnameWithQuery) {
 }
 
 async function downloadFile(url, filePath) {
-  const buffer = await requestBuffer(url, 0, {
-    Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-    Referer: 'https://www.reddit.com/',
-  });
-  await writeFile(filePath, buffer);
+  let lastError = null;
+
+  for (const candidateUrl of getImageDownloadUrls(url)) {
+    try {
+      const buffer = await requestBuffer(candidateUrl, 0, {
+        Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+        Referer: 'https://www.reddit.com/',
+      });
+      await writeFile(filePath, buffer);
+      return;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  throw lastError || new Error('Image download failed');
 }
 
 async function enlargeImageIfNeeded(filePath) {
@@ -845,7 +936,7 @@ function pickImageUrls(post) {
   }
 
   const sortedCandidates = sortAndFilterImageCandidates(candidates);
-  return uniqueUrls([...galleryUrls, ...sortedCandidates]);
+  return uniqueImageUrls([...galleryUrls, ...sortedCandidates]);
 }
 
 function normalizeRedditJsonPost(rawPost) {
@@ -1021,7 +1112,7 @@ async function enrichPostMediaFromHtml(post) {
       fetchedAnyHtml = true;
       const htmlImageUrls = extractImageUrlsFromHtml(html);
       const directMediaUrls = extractDirectMediaUrlsFromHtml(html);
-      mergedImageUrls = uniqueUrls([
+      mergedImageUrls = uniqueImageUrls([
         ...mergedImageUrls,
         ...htmlImageUrls,
         ...directMediaUrls,
@@ -1046,7 +1137,7 @@ async function enrichPostMediaFromHtml(post) {
   for (const externalUrl of externalMediaCandidates.slice(0, 5)) {
     try {
       const html = await requestText(externalUrl);
-      mergedImageUrls = uniqueUrls([
+      mergedImageUrls = uniqueImageUrls([
         ...mergedImageUrls,
         ...extractImageUrlsFromHtml(html),
         ...extractDirectMediaUrlsFromHtml(html),
@@ -1131,6 +1222,11 @@ function buildAttachmentSequence(post, filesToSend) {
     });
   }
 
+  sequence.push({
+    type: 'separator',
+    label: '# -----------------------------------------',
+  });
+
   return sequence;
 }
 
@@ -1172,6 +1268,13 @@ async function sendPostToChannel(channel, post) {
       }
 
       if (item.type === 'link') {
+        await channel.send({
+          content: item.label,
+        });
+        continue;
+      }
+
+      if (item.type === 'separator') {
         await channel.send({
           content: item.label,
         });

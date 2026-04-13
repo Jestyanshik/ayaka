@@ -1,8 +1,13 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { files } from '../config.js';
-import { ReadLegacyRedeemerAccountSessions, ReplaceRedeemerAccountsSheet } from '../database.js';
+import {
+  ListRedeemerAccounts,
+  ReadLegacyRedeemerAccountSessions,
+  ReplaceRedeemerAccountsSheet,
+} from '../database.js';
 import { decryptSessionState, encryptSessionState } from './encryption.js';
+import { getRedeemGame, REDEEM_GAME_KEYS } from './constants.js';
 import { resolveHoYoverseAccountProfile } from './sessionProfile.js';
 
 function nowIso() {
@@ -47,6 +52,62 @@ async function readFallbackAccountsFile() {
   }
 
   return { version: 1, accounts: [] };
+}
+
+function parseGamesFromSheetValue(value) {
+  const labelToGameKey = new Map(
+    REDEEM_GAME_KEYS.map((gameKey) => {
+      const definition = getRedeemGame(gameKey);
+      return [definition.label.toLowerCase(), gameKey];
+    }),
+  );
+
+  return [...new Set(
+    String(value || '')
+      .split(',')
+      .map((entry) => entry.trim().toLowerCase())
+      .map((entry) => labelToGameKey.get(entry) || entry)
+      .filter((entry) => REDEEM_GAME_KEYS.includes(entry)),
+  )];
+}
+
+async function hydrateAccountsFromSheetIfNeeded(data) {
+  if (Array.isArray(data.accounts) && data.accounts.length > 0) {
+    return data;
+  }
+
+  try {
+    const sheetRows = await ListRedeemerAccounts();
+    const hydratedAccounts = sheetRows
+      .map((row) => ({
+        id: row.accountId || '',
+        ownerUserId: row.discordId || '',
+        ownerUserTag: row.discordUsername || '',
+        label: row.accountId || '',
+        games: parseGamesFromSheetValue(row.games),
+        server: row.server || '',
+        hoyoverseAccountName: row.hoyoverseAccountName || '',
+        hoyoverseAccountId: '',
+        sessionStateEnc: row.sessionStateEnc || '',
+        createdAt: row.addedAt || '',
+        updatedAt: row.updatedAt || '',
+        lastLoginAt: row.lastLoginAt || '',
+      }))
+      .filter((account) => account.id);
+
+    if (hydratedAccounts.length === 0) {
+      return data;
+    }
+
+    const hydratedData = {
+      version: 1,
+      accounts: hydratedAccounts,
+    };
+    await writeFallbackAccountsFile(hydratedData);
+    return hydratedData;
+  } catch {
+    return data;
+  }
 }
 
 async function migrateMissingSessionsFromLegacySheet(data) {
@@ -117,11 +178,71 @@ function mapSheetAccount(row) {
     lastLoginAt: row.lastLoginAt || '',
     sessionStateEnc: row.sessionStateEnc || '',
     hoyoverseAccountName: row.hoyoverseAccountName || '',
+    hoyoverseAccountId: row.hoyoverseAccountId || '',
   };
 }
 
+function normalizeGames(games) {
+  return [...new Set(
+    (Array.isArray(games) ? games : [])
+      .map((game) => String(game || '').trim().toLowerCase())
+      .filter((game) => REDEEM_GAME_KEYS.includes(game)),
+  )];
+}
+
+function haveSameGames(left, right) {
+  const leftGames = normalizeGames(left);
+  const rightGames = normalizeGames(right);
+  return leftGames.length === rightGames.length
+    && leftGames.every((game, index) => game === rightGames[index]);
+}
+
+function findReplacementTarget(accounts, {
+  accountId,
+  ownerUserId,
+  server,
+  games,
+  hoyoverseAccountName,
+  hoyoverseAccountId,
+}) {
+  const normalizedServer = String(server || '').trim().toLowerCase();
+  const normalizedName = String(hoyoverseAccountName || '').trim().toLowerCase();
+  const normalizedProfileId = String(hoyoverseAccountId || '').trim();
+
+  return accounts.find((account) => {
+    if (account.id === accountId) {
+      return false;
+    }
+
+    if (String(account.ownerUserId || '').trim() !== String(ownerUserId || '').trim()) {
+      return false;
+    }
+
+    const accountServer = String(account.server || '').trim().toLowerCase();
+    if (normalizedServer && accountServer !== normalizedServer) {
+      return false;
+    }
+
+    if (normalizedProfileId && String(account.hoyoverseAccountId || '').trim() === normalizedProfileId) {
+      return true;
+    }
+
+    if (!haveSameGames(account.games, games)) {
+      return false;
+    }
+
+    if (!normalizedName) {
+      return false;
+    }
+
+    return String(account.hoyoverseAccountName || '').trim().toLowerCase() === normalizedName;
+  }) || null;
+}
+
 export async function listRedeemerAccounts() {
-  const data = await migrateMissingSessionsFromLegacySheet(await readFallbackAccountsFile());
+  const fallbackData = await readFallbackAccountsFile();
+  const hydratedData = await hydrateAccountsFromSheetIfNeeded(fallbackData);
+  const data = await migrateMissingSessionsFromLegacySheet(hydratedData);
   return data.accounts.map(mapSheetAccount);
 }
 
@@ -144,11 +265,13 @@ export async function upsertRedeemerAccount({
   const timestamp = nowIso();
   const encryptedState = storageState ? encryptSessionState(storageState) : (existing?.sessionStateEnc || '');
   let hoyoverseAccountName = existing?.hoyoverseAccountName || '';
+  let hoyoverseAccountId = existing?.hoyoverseAccountId || '';
 
   if (storageState) {
     try {
       const profile = await resolveHoYoverseAccountProfile(storageState);
       hoyoverseAccountName = profile.accountName || hoyoverseAccountName;
+      hoyoverseAccountId = profile.accountId || hoyoverseAccountId;
     } catch {
       // keep existing account name if profile resolution fails
     }
@@ -166,6 +289,7 @@ export async function upsertRedeemerAccount({
     games: Array.isArray(games) && games.length > 0 ? [...new Set(games)] : (existing?.games || []),
     server: server || existing?.server || '',
     hoyoverseAccountName,
+    hoyoverseAccountId,
     sessionStateEnc: encryptedState,
     createdAt: existing?.createdAt || timestamp,
     updatedAt: timestamp,
@@ -174,13 +298,38 @@ export async function upsertRedeemerAccount({
 
   try {
     const fallback = await readFallbackAccountsFile();
-    const fallbackExisting = fallback.accounts.find((account) => account.id === normalizedAccountId);
+    const replacementTarget = findReplacementTarget(fallback.accounts, {
+      accountId: normalizedAccountId,
+      ownerUserId: accountEntry.ownerUserId,
+      server: accountEntry.server,
+      games: accountEntry.games,
+      hoyoverseAccountName: accountEntry.hoyoverseAccountName,
+      hoyoverseAccountId: accountEntry.hoyoverseAccountId,
+    });
+    const effectiveAccountId = replacementTarget?.id || normalizedAccountId;
+    accountEntry.id = effectiveAccountId;
+    const fallbackExisting = fallback.accounts.find((account) => account.id === effectiveAccountId);
 
     if (fallbackExisting) {
       Object.assign(fallbackExisting, accountEntry);
     } else {
       fallback.accounts.push(accountEntry);
     }
+
+    fallback.accounts = fallback.accounts.filter((account, index, items) => {
+      if (account.id === effectiveAccountId) {
+        return items.findIndex((item) => item.id === effectiveAccountId) === index;
+      }
+
+      const sameOwner = String(account.ownerUserId || '').trim() === String(accountEntry.ownerUserId || '').trim();
+      const sameServer = String(account.server || '').trim().toLowerCase() === String(accountEntry.server || '').trim().toLowerCase();
+      const sameGames = haveSameGames(account.games, accountEntry.games);
+      const sameName = String(account.hoyoverseAccountName || '').trim().toLowerCase() === String(accountEntry.hoyoverseAccountName || '').trim().toLowerCase();
+      const sameProfileId = String(account.hoyoverseAccountId || '').trim()
+        && String(account.hoyoverseAccountId || '').trim() === String(accountEntry.hoyoverseAccountId || '').trim();
+
+      return !(sameOwner && sameServer && (sameProfileId || (sameGames && sameName)));
+    });
 
     await writeFallbackAccountsFile(fallback);
     await ReplaceRedeemerAccountsSheet(fallback.accounts);
@@ -189,6 +338,54 @@ export async function upsertRedeemerAccount({
   }
 
   return mapSheetAccount(accountEntry);
+}
+
+export async function removeRedeemerAccountsByPredicate(predicate) {
+  const fallback = await readFallbackAccountsFile();
+  const beforeCount = fallback.accounts.length;
+  fallback.accounts = fallback.accounts.filter((account) => !predicate(mapSheetAccount(account)));
+  const removedCount = beforeCount - fallback.accounts.length;
+
+  if (removedCount > 0) {
+    await writeFallbackAccountsFile(fallback);
+    await ReplaceRedeemerAccountsSheet(fallback.accounts);
+  }
+
+  return removedCount;
+}
+
+export async function updateRedeemerAccountsByPredicate(predicate, updater) {
+  const fallback = await readFallbackAccountsFile();
+  let changed = false;
+
+  fallback.accounts = fallback.accounts.map((account) => {
+    const mappedAccount = mapSheetAccount(account);
+    if (!predicate(mappedAccount)) {
+      return account;
+    }
+
+    const updates = updater(mappedAccount);
+    if (!updates || typeof updates !== 'object') {
+      return account;
+    }
+
+    changed = true;
+    const nextUpdatedAt = Object.prototype.hasOwnProperty.call(updates, 'updatedAt')
+      ? updates.updatedAt
+      : nowIso();
+    return {
+      ...account,
+      ...updates,
+      updatedAt: nextUpdatedAt,
+    };
+  });
+
+  if (changed) {
+    await writeFallbackAccountsFile(fallback);
+    await ReplaceRedeemerAccountsSheet(fallback.accounts);
+  }
+
+  return changed;
 }
 
 export async function loadRedeemerAccount(accountId) {

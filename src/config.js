@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -6,46 +7,59 @@ const srcDir = path.dirname(__filename);
 export const projectRoot = path.resolve(srcDir, '..');
 
 const resolveFromRoot = (...segments) => path.join(projectRoot, ...segments);
+const isWindowsAbsolutePath = (value) => /^[A-Za-z]:[\\/]/u.test(String(value || '').trim());
+const resolveEnvPath = (value, fallback = '', options = {}) => {
+  const rawValue = String(value || '').trim();
+  if (!rawValue) {
+    return fallback;
+  }
+
+  if (process.platform !== 'win32' && isWindowsAbsolutePath(rawValue)) {
+    const normalized = rawValue.replace(/\\/gu, '/');
+    const basename = path.posix.basename(normalized);
+    const fallbackDir = options.windowsPathFallbackDir
+      ? path.resolve(options.windowsPathFallbackDir)
+      : '';
+
+    if (fallbackDir && basename) {
+      const candidate = path.join(fallbackDir, basename);
+      if (existsSync(candidate)) {
+        return candidate;
+      }
+    }
+
+    return fallback;
+  }
+
+  return path.resolve(rawValue);
+};
+
 const parsePositiveIntEnv = (value, fallback) => {
   const parsed = Number.parseInt(value ?? '', 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 };
 
 export const files = {
-  botLog: process.env.BOT_LOG_FILE
-    ? path.resolve(process.env.BOT_LOG_FILE)
-    : resolveFromRoot('bot.log'),
-  promoRedeemLog: process.env.PROMO_REDEEM_LOG_FILE
-    ? path.resolve(process.env.PROMO_REDEEM_LOG_FILE)
-    : resolveFromRoot('storage', 'logs', 'promo-redeem.log'),
+  botLog: resolveEnvPath(process.env.BOT_LOG_FILE, resolveFromRoot('bot.log')),
+  promoRedeemLog: resolveEnvPath(process.env.PROMO_REDEEM_LOG_FILE, resolveFromRoot('storage', 'logs', 'promo-redeem.log')),
   parserScript: resolveFromRoot('src', 'code_parser.pyw'),
-  mediaFolder: process.env.REDDIT_MEDIA_FOLDER
-    ? path.resolve(process.env.REDDIT_MEDIA_FOLDER)
-    : resolveFromRoot('storage', 'reddit-media'),
-  lastPosts: process.env.REDDIT_LAST_POSTS_FILE
-    ? path.resolve(process.env.REDDIT_LAST_POSTS_FILE)
-    : resolveFromRoot('storage', 'last_posts.json'),
-  googleSheetsState: process.env.GOOGLE_SHEETS_STATE_FILE
-    ? path.resolve(process.env.GOOGLE_SHEETS_STATE_FILE)
-    : resolveFromRoot('storage', 'google_sheets.json'),
-  redeemerAccounts: process.env.REDEEMER_ACCOUNTS_FILE
-    ? path.resolve(process.env.REDEEMER_ACCOUNTS_FILE)
-    : resolveFromRoot('storage', 'redeemer', 'accounts.json'),
-  redeemerConnectRequests: process.env.REDEEMER_CONNECT_REQUESTS_FILE
-    ? path.resolve(process.env.REDEEMER_CONNECT_REQUESTS_FILE)
-    : resolveFromRoot('storage', 'redeemer', 'connect_requests.json'),
-  redeemerSessionsDir: process.env.REDEEMER_SESSIONS_DIR
-    ? path.resolve(process.env.REDEEMER_SESSIONS_DIR)
-    : resolveFromRoot('storage', 'redeemer', 'sessions'),
+  mediaFolder: resolveEnvPath(process.env.REDDIT_MEDIA_FOLDER, resolveFromRoot('storage', 'reddit-media')),
+  lastPosts: resolveEnvPath(process.env.REDDIT_LAST_POSTS_FILE, resolveFromRoot('storage', 'last_posts.json')),
+  googleSheetsState: resolveEnvPath(process.env.GOOGLE_SHEETS_STATE_FILE, resolveFromRoot('storage', 'google_sheets.json')),
+  redeemerAccounts: resolveEnvPath(process.env.REDEEMER_ACCOUNTS_FILE, resolveFromRoot('storage', 'redeemer', 'accounts.json')),
+  redeemerConnectRequests: resolveEnvPath(process.env.REDEEMER_CONNECT_REQUESTS_FILE, resolveFromRoot('storage', 'redeemer', 'connect_requests.json')),
+  redeemerSessionsDir: resolveEnvPath(process.env.REDEEMER_SESSIONS_DIR, resolveFromRoot('storage', 'redeemer', 'sessions')),
 };
 
 export const pythonBin = process.env.PYTHON_BIN
   || (process.platform === 'win32' ? 'python' : 'python3');
 
 export const googleSheetsConfig = {
-  serviceAccountFile: process.env.GOOGLE_SERVICE_ACCOUNT_FILE
-    ? path.resolve(process.env.GOOGLE_SERVICE_ACCOUNT_FILE)
-    : '',
+  serviceAccountFile: resolveEnvPath(
+    process.env.GOOGLE_SERVICE_ACCOUNT_FILE,
+    '',
+    { windowsPathFallbackDir: resolveFromRoot('secrets') },
+  ),
   serviceAccountJson: process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '',
   spreadsheetId: process.env.GOOGLE_SHEETS_SPREADSHEET_ID || '',
   spreadsheetTitle: process.env.GOOGLE_SHEETS_SPREADSHEET_TITLE || 'Ayaka Bot Codes',

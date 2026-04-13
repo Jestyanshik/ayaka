@@ -11,8 +11,8 @@ function pickBestAccountName(userInfo) {
     : '';
 
   return [
-    linkedNickname,
     normalizeValue(userInfo?.account_name),
+    linkedNickname,
     normalizeValue(userInfo?.unmasked_email),
     normalizeValue(userInfo?.email),
     normalizeValue(userInfo?.aid),

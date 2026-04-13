@@ -1,7 +1,9 @@
 import json
 import re
 import sys
+import time
 from html import unescape
+from urllib.parse import urlparse
 
 import requests
 
@@ -11,9 +13,18 @@ HEADERS = {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/135.0.0.0 Safari/537.36"
-    )
+    ),
+    "Accept": (
+        "text/html,application/xhtml+xml,application/xml;"
+        "q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8"
+    ),
+    "Accept-Language": "en-US,en;q=0.9,ru;q=0.8",
+    "Cache-Control": "no-cache",
+    "Pragma": "no-cache",
+    "Upgrade-Insecure-Requests": "1",
 }
 TIMEOUT = 20
+FETCH_RETRY_DELAYS = (1.0, 2.0)
 PLACEHOLDER_PATTERNS = (
     "coming soon",
     "livestream code",
@@ -39,10 +50,62 @@ def build_session():
 SESSION = build_session()
 
 
+def build_request_headers(url: str) -> dict[str, str]:
+    parsed = urlparse(url)
+    origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else ""
+    headers = dict(HEADERS)
+    if origin:
+        headers["Referer"] = origin + "/"
+        headers["Origin"] = origin
+    return headers
+
+
+def is_expected_fetch_block(error: Exception) -> bool:
+    if isinstance(error, requests.HTTPError):
+        return getattr(error.response, "status_code", 0) in {401, 403, 404, 429}
+
+    return False
+
+
+def log_parser_warning(game_label: str, source_label: str, error: Exception) -> None:
+    print(f"[WARN] {game_label} parser skipped for {source_label}: {error}", file=sys.stderr)
+
+
+def run_parser(game_label: str, source_label: str, parser) -> list[tuple[str, str]]:
+    try:
+        return parser()
+    except Exception as error:
+        if is_expected_fetch_block(error):
+            log_parser_warning(game_label, source_label, error)
+            return []
+
+        print(f"[ERROR] {game_label} parser failed for {source_label}: {error}", file=sys.stderr)
+        return []
+
+
 def fetch_html(url: str) -> str:
-    response = SESSION.get(url, timeout=TIMEOUT)
-    response.raise_for_status()
-    return response.text
+    last_error: Exception | None = None
+
+    for attempt in range(len(FETCH_RETRY_DELAYS) + 1):
+        try:
+            response = SESSION.get(url, timeout=TIMEOUT, headers=build_request_headers(url))
+            response.raise_for_status()
+            return response.text
+        except requests.HTTPError as error:
+            last_error = error
+            status_code = getattr(error.response, "status_code", 0)
+            if status_code in {401, 403, 404}:
+                raise
+        except requests.RequestException as error:
+            last_error = error
+
+        if attempt < len(FETCH_RETRY_DELAYS):
+            time.sleep(FETCH_RETRY_DELAYS[attempt])
+
+    if last_error:
+        raise last_error
+
+    raise RuntimeError(f"Failed to fetch HTML for {url}")
 
 
 def strip_tags(value: str) -> str:
@@ -298,27 +361,6 @@ def extract_cells(row_html: str) -> list[str]:
     return re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row_html, flags=re.IGNORECASE | re.DOTALL)
 
 
-def parse_genshin_fandom() -> list[tuple[str, str]]:
-    html = fetch_html("https://genshin-impact.fandom.com/wiki/Promotional_Code")
-    rows = extract_table_rows(html)
-
-    entries: list[tuple[str, str]] = []
-    for row in rows:
-        code_match = re.search(r"code=([A-Za-z0-9]+)", row)
-        if not code_match:
-            continue
-
-        cells = extract_cells(row)
-        if len(cells) < 4:
-            continue
-
-        code = code_match.group(1)
-        discovered = f"Discovered: {strip_tags(cells[3])}"
-        entries.append((code, discovered))
-
-    return entries
-
-
 def parse_online_station_genshin() -> list[tuple[str, str]]:
     html = fetch_html("https://www.online-station.net/mobile-game/659405/")
     rows = extract_table_rows(html)
@@ -418,19 +460,14 @@ def parse_crimsonwitch(slug: str) -> list[tuple[str, str]]:
 def collect_genshin_codes() -> list[tuple[str, str]]:
     entries: list[tuple[str, str]] = []
 
-    for parser in (
-        parse_genshin_fandom,
-        parse_online_station_genshin,
-        lambda: parse_crimsonwitch("Genshin_Impact"),
-        lambda: parse_generic_article("https://hoyo-codes.seria.moe/codes?game=genshin", "Seria Moe"),
-        lambda: parse_generic_article("https://gamingonphone.com/guides/genshin-impact-redeem-codes-and-how-to-use-them", "GamingOnPhone"),
-        lambda: parse_generic_article("https://beebom.com/genshin-impact-codes-how-redeem", "Beebom"),
-        lambda: parse_generic_article("https://arca.live/b/genshin/95519559?p=1", "Arca Live"),
+    for source_label, parser in (
+        ("Online Station", parse_online_station_genshin),
+        ("Crimson Witch", lambda: parse_crimsonwitch("Genshin_Impact")),
+        ("Seria Moe", lambda: parse_generic_article("https://hoyo-codes.seria.moe/codes?game=genshin", "Seria Moe")),
+        ("GamingOnPhone", lambda: parse_generic_article("https://gamingonphone.com/guides/genshin-impact-redeem-codes-and-how-to-use-them", "GamingOnPhone")),
+        ("Beebom", lambda: parse_generic_article("https://beebom.com/genshin-impact-codes-how-redeem", "Beebom")),
     ):
-        try:
-            entries.extend(parser())
-        except Exception as error:
-            print(f"[ERROR] Genshin parser failed: {error}", file=sys.stderr)
+        entries.extend(run_parser("Genshin", source_label, parser))
 
     return entries
 
@@ -438,18 +475,14 @@ def collect_genshin_codes() -> list[tuple[str, str]]:
 def collect_hsr_codes() -> list[tuple[str, str]]:
     entries: list[tuple[str, str]] = []
 
-    for parser in (
-        parse_prydwen_hsr,
-        lambda: parse_crimsonwitch("Honkai_Star_Rail"),
-        lambda: parse_generic_article("https://hoyo-codes.seria.moe/codes?game=hkrpg", "Seria Moe"),
-        lambda: parse_generic_article("https://www.dexerto.com/honkai-star-rail/honkai-star-rail-codes-2068360/", "Dexerto"),
-        lambda: parse_generic_article("https://beebom.com/honkai-star-rail-redeem-codes/", "Beebom"),
-        lambda: parse_generic_article("https://www.gamespot.com/articles/honkai-star-rail-codes-free-stellar-jade-credits/1100-6530457/", "GameSpot"),
+    for source_label, parser in (
+        ("Prydwen", parse_prydwen_hsr),
+        ("Crimson Witch", lambda: parse_crimsonwitch("Honkai_Star_Rail")),
+        ("Seria Moe", lambda: parse_generic_article("https://hoyo-codes.seria.moe/codes?game=hkrpg", "Seria Moe")),
+        ("Dexerto", lambda: parse_generic_article("https://www.dexerto.com/honkai-star-rail/honkai-star-rail-codes-2068360/", "Dexerto")),
+        ("Beebom", lambda: parse_generic_article("https://beebom.com/honkai-star-rail-redeem-codes/", "Beebom")),
     ):
-        try:
-            entries.extend(parser())
-        except Exception as error:
-            print(f"[ERROR] HSR parser failed: {error}", file=sys.stderr)
+        entries.extend(run_parser("HSR", source_label, parser))
 
     return entries
 
@@ -457,19 +490,14 @@ def collect_hsr_codes() -> list[tuple[str, str]]:
 def collect_zzz_codes() -> list[tuple[str, str]]:
     entries: list[tuple[str, str]] = []
 
-    for parser in (
-        parse_gamesradar_zzz,
-        lambda: parse_crimsonwitch("Zenless_Zone_Zero"),
-        lambda: parse_generic_article("https://hoyo-codes.seria.moe/codes?game=nap", "Seria Moe"),
-        lambda: parse_generic_article("https://www.gamespot.com/articles/zenless-zone-zero-codes-how-to-redeem/", "GameSpot"),
-        lambda: parse_generic_article("https://zzz.gg/ru/codes", "ZZZ.GG"),
-        lambda: parse_generic_article("https://game-zoom.ru/kody-zenless-zone-zero.html", "Game Zoom"),
-        lambda: parse_generic_article("https://zenless-zone-zero.fandom.com/wiki/Redemption_Code", "Fandom"),
+    for source_label, parser in (
+        ("GamesRadar", parse_gamesradar_zzz),
+        ("Crimson Witch", lambda: parse_crimsonwitch("Zenless_Zone_Zero")),
+        ("Seria Moe", lambda: parse_generic_article("https://hoyo-codes.seria.moe/codes?game=nap", "Seria Moe")),
+        ("ZZZ.GG", lambda: parse_generic_article("https://zzz.gg/ru/codes", "ZZZ.GG")),
+        ("Game Zoom", lambda: parse_generic_article("https://game-zoom.ru/kody-zenless-zone-zero.html", "Game Zoom")),
     ):
-        try:
-            entries.extend(parser())
-        except Exception as error:
-            print(f"[ERROR] ZZZ parser failed: {error}", file=sys.stderr)
+        entries.extend(run_parser("ZZZ", source_label, parser))
 
     return entries
 

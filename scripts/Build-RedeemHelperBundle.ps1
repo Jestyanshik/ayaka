@@ -29,7 +29,7 @@ Ayaka Redeem Helper
 2. Double-click Start-RedeemHelper.cmd.
 3. Paste the connect URL when asked.
 4. The helper will download its runtime on first launch, open the browser,
-   wait for manual HoYoverse login, encrypt the cookies, and upload them.
+   wait for manual HoYoLab login, hydrate the needed cookies, encrypt them, and upload them.
 '@
 
 Set-Content -LiteralPath $readmeTarget -Value $readme -Encoding UTF8
