@@ -101,6 +101,24 @@ function buildViewerHtml(basePath) {
       flex-wrap: wrap;
       align-items: center;
     }
+    .tabs {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .tab {
+      background: #202735;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 9px 14px;
+      font: inherit;
+      cursor: pointer;
+    }
+    .tab.active {
+      border-color: rgba(108,92,231,.75);
+      background: rgba(108,92,231,.16);
+    }
     select, button {
       background: #202735;
       color: var(--text);
@@ -196,6 +214,11 @@ function buildViewerHtml(basePath) {
           <span id="status-text">connecting</span>
         </div>
       </div>
+      <div class="tabs">
+        <button class="tab active" data-stream-tab="main">Main</button>
+        <button class="tab" data-stream-tab="promo">Promo</button>
+        <button class="tab" data-stream-tab="pm2">PM2</button>
+      </div>
       <div class="controls">
         <select id="level">
           <option value="ALL">All levels</option>
@@ -212,6 +235,7 @@ function buildViewerHtml(basePath) {
           <option value="ALL">All streams</option>
           <option value="main">Main</option>
           <option value="promo">Promo Redeem</option>
+          <option value="pm2">PM2</option>
         </select>
         <input id="search-query" type="search" placeholder="Search words...">
         <input id="date-from" type="datetime-local" title="From">
@@ -230,6 +254,7 @@ function buildViewerHtml(basePath) {
     const levelSelect = document.getElementById('level');
     const requestFilterSelect = document.getElementById('request-filter');
     const streamFilterSelect = document.getElementById('stream-filter');
+    const tabButtons = Array.from(document.querySelectorAll('[data-stream-tab]'));
     const searchQueryInput = document.getElementById('search-query');
     const dateFromInput = document.getElementById('date-from');
     const dateToInput = document.getElementById('date-to');
@@ -239,6 +264,7 @@ function buildViewerHtml(basePath) {
     const headers = token ? { 'x-log-token': token } : {};
     let allEntries = [];
     let source;
+    let pm2PollTimer = null;
 
     function isUserRequest(entry) {
       return String(entry.message || '').includes('USER_ACTION');
@@ -247,6 +273,13 @@ function buildViewerHtml(basePath) {
     function setStatus(text, live) {
       statusText.textContent = text;
       dot.classList.toggle('live', Boolean(live));
+    }
+
+    function syncTabs() {
+      const current = streamFilterSelect.value === 'ALL' ? 'main' : streamFilterSelect.value;
+      for (const button of tabButtons) {
+        button.classList.toggle('active', button.dataset.streamTab === current);
+      }
     }
 
     function parseViewerDate(value) {
@@ -381,11 +414,26 @@ function buildViewerHtml(basePath) {
     }
 
     function connectStream() {
+      if (pm2PollTimer) {
+        clearInterval(pm2PollTimer);
+        pm2PollTimer = null;
+      }
+
       if (source) {
         source.close();
       }
 
       const stream = streamFilterSelect.value === 'ALL' ? 'all' : streamFilterSelect.value;
+      if (stream === 'pm2') {
+        setStatus('polling pm2 logs', true);
+        pm2PollTimer = setInterval(() => {
+          loadRecent().catch((error) => {
+            setStatus(error.message, false);
+          });
+        }, 5000);
+        return null;
+      }
+
       const streamUrl = token
         ? '${streamUrlBase}?token=' + encodeURIComponent(token) + '&stream=' + encodeURIComponent(stream)
         : '${streamUrlBase}?stream=' + encodeURIComponent(stream);
@@ -435,6 +483,7 @@ function buildViewerHtml(basePath) {
       });
     });
     streamFilterSelect.addEventListener('change', () => {
+      syncTabs();
       loadRecent()
         .then(() => connectStream())
         .catch((error) => {
@@ -442,8 +491,23 @@ function buildViewerHtml(basePath) {
         });
     });
 
+    for (const button of tabButtons) {
+      button.addEventListener('click', () => {
+        streamFilterSelect.value = button.dataset.streamTab;
+        syncTabs();
+        loadRecent()
+          .then(() => connectStream())
+          .catch((error) => {
+            setStatus(error.message, false);
+          });
+      });
+    }
+
     loadRecent()
-      .then(() => connectStream())
+      .then(() => {
+        syncTabs();
+        return connectStream();
+      })
       .catch((error) => {
         setStatus(error.message, false);
       });
@@ -503,6 +567,22 @@ export function registerLogViewerRoutes(app) {
           filePath: files.promoRedeemLog,
         });
         entries = entries.map((entry) => ({ ...entry, channel: 'promo' }));
+      } else if (stream === 'pm2') {
+        const [outEntries, errorEntries] = await Promise.all([
+          readEntries({
+            filePath: files.pm2OutLog,
+          }),
+          readEntries({
+            filePath: files.pm2ErrorLog,
+          }),
+        ]);
+        entries = [
+          ...outEntries.map((entry) => ({ ...entry, channel: 'pm2-out' })),
+          ...errorEntries.map((entry) => ({ ...entry, channel: 'pm2-error', level: entry.level === 'INFO' ? 'ERROR' : entry.level })),
+        ].sort((left, right) => left.id.localeCompare(right.id));
+        if (mode !== 'all') {
+          entries = entries.slice(-logViewerConfig.recentLimit);
+        }
       } else if (stream === 'all') {
         const [mainEntries, promoEntries] = await Promise.all([
           readEntries({
@@ -544,6 +624,8 @@ export function registerLogViewerRoutes(app) {
       unsubscribers.push(subscribeToPromoLogs((entry) => {
         res.write(`data: ${JSON.stringify(entry)}\n\n`);
       }));
+    } else if (stream === 'pm2') {
+      res.write(': pm2 stream uses polling\n\n');
     } else if (stream === 'all') {
       unsubscribers.push(subscribeToLogs((entry) => {
         res.write(`data: ${JSON.stringify(entry)}\n\n`);

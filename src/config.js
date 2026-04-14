@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { existsSync } from 'node:fs';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -42,6 +43,8 @@ const parsePositiveIntEnv = (value, fallback) => {
 export const files = {
   botLog: resolveEnvPath(process.env.BOT_LOG_FILE, resolveFromRoot('bot.log')),
   promoRedeemLog: resolveEnvPath(process.env.PROMO_REDEEM_LOG_FILE, resolveFromRoot('storage', 'logs', 'promo-redeem.log')),
+  pm2OutLog: resolveEnvPath(process.env.PM2_OUT_LOG_FILE, path.join(os.homedir(), '.pm2', 'logs', 'ayaka-out.log')),
+  pm2ErrorLog: resolveEnvPath(process.env.PM2_ERROR_LOG_FILE, path.join(os.homedir(), '.pm2', 'logs', 'ayaka-error.log')),
   parserScript: resolveFromRoot('src', 'code_parser.pyw'),
   mediaFolder: resolveEnvPath(process.env.REDDIT_MEDIA_FOLDER, resolveFromRoot('storage', 'reddit-media')),
   lastPosts: resolveEnvPath(process.env.REDDIT_LAST_POSTS_FILE, resolveFromRoot('storage', 'last_posts.json')),

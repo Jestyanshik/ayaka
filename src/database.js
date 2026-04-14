@@ -54,6 +54,20 @@ const GOOGLE_RETRYABLE_ERROR_CODES = new Set([
   'EAI_AGAIN',
   'ENOTFOUND',
 ]);
+const PROMO_CODE_PATTERN = /^[A-Z0-9]{5,20}$/u;
+const BLOCKED_CODE_SUBSTRINGS = [
+  'FUCK',
+  'SHIT',
+  'BITCH',
+  'CUNT',
+  'NIGGER',
+  'NIGGA',
+  'WHORE',
+  'SLUT',
+  'PENIS',
+  'VAGINA',
+  'HITLER',
+];
 
 function parsePromoCodes(data) {
   return data
@@ -71,10 +85,24 @@ function parsePromoCodes(data) {
 }
 
 function normalizePromoCodeToken(value) {
-  return String(value || '')
+  const normalized = String(value || '')
     .replace(/[\u200B-\u200D\uFEFF\u00A0]/gu, '')
     .trim()
     .toUpperCase();
+
+  if (!normalized) {
+    return '';
+  }
+
+  if (!PROMO_CODE_PATTERN.test(normalized)) {
+    return '';
+  }
+
+  if (BLOCKED_CODE_SUBSTRINGS.some((blocked) => normalized.includes(blocked))) {
+    return '';
+  }
+
+  return normalized;
 }
 
 function formatAddedAt(date = new Date()) {

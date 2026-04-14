@@ -15,6 +15,7 @@ const humanDateFormatter = new Intl.DateTimeFormat('ru-RU', {
   minute: '2-digit',
   second: '2-digit',
   hour12: false,
+  timeZone: 'Europe/Moscow',
 });
 
 let writeStreamPromise;
@@ -116,7 +117,13 @@ export function logUserAction({
 function parseLogLine(line) {
   const match = line.match(LOG_LINE_RE);
   if (!match?.groups) {
-    return null;
+    return {
+      id: `line-${++logSequence}`,
+      timestamp: '--.--.---- --:--:--',
+      level: 'INFO',
+      message: line,
+      formatted: line,
+    };
   }
 
   return {
