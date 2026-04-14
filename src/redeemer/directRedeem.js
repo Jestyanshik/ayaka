@@ -365,8 +365,27 @@ async function redeemCodeDirect({
 
   const verifyRetcode = verifyResponse.json?.retcode;
   const verifyMessage = verifyResponse.json?.message || '';
-  if (verifyRetcode !== 0) {
-    const classification = classifyCommonApiResult(verifyMessage, verifyRetcode);
+  const verifyClassification = classifyCommonApiResult(verifyMessage, verifyRetcode);
+  let skipVerifyFailure = false;
+
+  if (verifyRetcode !== 0 && gameKey === 'zzz' && verifyClassification === 'not_authenticated') {
+    onStep('ZZZ verifyCookieToken returned not_authenticated. Trying role lookup before rejecting the session.');
+    const zzzRoleProbe = await resolveRole({
+      config,
+      cookieHeader,
+      server: selectedServer,
+      observedResponses,
+      onStep,
+    });
+
+    if (zzzRoleProbe?.role) {
+      skipVerifyFailure = true;
+      onStep('ZZZ role lookup succeeded despite verifyCookieToken failure. Continuing with direct redeem.');
+    }
+  }
+
+  if (verifyRetcode !== 0 && !skipVerifyFailure) {
+    const classification = verifyClassification;
     return {
       ok: false,
       loginVisible: classification === 'not_authenticated',

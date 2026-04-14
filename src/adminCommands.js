@@ -18,6 +18,12 @@ import { sendCodesToSubscribers, sendComponentMessage } from './codePosting.js';
 import { buildGameJobs, getAllGameDefinitions, getGameByAlias } from './gameCatalog.js';
 import { probeRedeemCode } from './redeemer-probe.js';
 import { previewRecentRedditPost } from './redditParser.js';
+import {
+  buildRedeemConnectUrl,
+  buildRedeemHelperDownloadUrl,
+  createRedeemConnectRequest,
+} from './redeemer/connectFlow.js';
+import { getRedeemGame, getRedeemServer } from './redeemer/constants.js';
 
 function formatStatusLine(label, count) {
   return `${label}: ${count}`;
@@ -310,9 +316,81 @@ async function handleHelpCommand(message) {
     '`!summon <channelId> [genshin|hsr|zzz] [count]` - send the main promo card preview',
     '`!redditpreview <genshin|hsr|zzz> [index]` - send one of the latest Reddit posts into the current channel',
     '`!redeemprobe <accountId> <game> <code> [server]` - run a temporary redeem status probe',
+    '`!add_valid_account <alias> <server> <games...>` - create a connect link for a validation account without linking it to your Discord user',
   ];
 
   await sendAdminResponse(message, lines.join('\n'));
+}
+
+async function handleAddValidationAccountCommand(message, args, logToFile) {
+  const alias = String(args[1] || '').trim();
+  const serverKey = String(args[2] || '').trim().toLowerCase();
+  const requestedGames = args.slice(3)
+    .map((value) => String(value || '').trim().toLowerCase())
+    .filter(Boolean);
+
+  if (!alias || !serverKey || requestedGames.length === 0) {
+    await sendAdminResponse(message, 'Usage: `!add_valid_account <alias> <europe|america|asia|tw_hk_mo> <genshin|hsr|zzz> [more games...]`');
+    return;
+  }
+
+  let server;
+  try {
+    server = getRedeemServer(serverKey);
+  } catch {
+    await sendAdminResponse(message, 'Unknown server. Use `europe`, `america`, `asia`, or `tw_hk_mo`.');
+    return;
+  }
+
+  const uniqueGames = [...new Set(requestedGames)];
+  let gameLabels;
+  try {
+    gameLabels = uniqueGames.map((gameKey) => getRedeemGame(gameKey).label);
+  } catch {
+    await sendAdminResponse(message, 'Unknown game list. Use one or more of: `genshin`, `hsr`, `zzz`.');
+    return;
+  }
+
+  const request = await createRedeemConnectRequest({
+    userId: '',
+    userTag: '',
+    accountAlias: alias,
+    game: uniqueGames[0],
+    games: uniqueGames,
+    server: server.label,
+    validationAccount: true,
+  });
+
+  const connectUrl = buildRedeemConnectUrl(request.token);
+  const helperDownloadUrl = buildRedeemHelperDownloadUrl();
+  const helperCommand = `npm run redeem:helper -- --connect ${connectUrl}`;
+
+  logToFile(`Validation redeem account connect link created: alias=${alias} games=${uniqueGames.join(',')} server=${server.label}`);
+  await sendAdminResponse(
+    message,
+    [
+      `Ссылка для подключения validation account (${server.label}):`,
+      connectUrl,
+      '',
+      `Alias: ${alias}`,
+      `Игры: ${gameLabels.join(', ')}`,
+      '',
+      'Скачать helper:',
+      helperDownloadUrl,
+      '',
+      'Краткая инструкция:',
+      '1. Скачайте и распакуйте `redeem-helper-windows.zip`.',
+      '2. Запустите `Start-RedeemHelper.cmd` двойным кликом.',
+      '3. Вставьте ссылку подключения, когда helper её попросит.',
+      '4. Откроется браузер. Войдите в HoYoLab и пройдите капчу, если она появится.',
+      '5. Дождитесь, пока helper сам зашифрует и отправит сессию.',
+      '',
+      'Команда для продвинутого запуска:',
+      `\`${helperCommand}\``,
+      'Ссылка одноразовая и действует 15 минут.',
+      'Этот аккаунт будет сохранён как validation account и не привяжется к вашему Discord-пользователю.',
+    ].join('\n'),
+  );
 }
 
 async function handleRedeemProbeCommand(message, args, logToFile) {
@@ -487,6 +565,11 @@ export async function handleAdminMessageCommand({
 
   if (command === '!dailylogin') {
     await handleDailyLoginCommand(message, runDailyLogin, logToFile);
+    return true;
+  }
+
+  if (command === '!add_valid_account') {
+    await handleAddValidationAccountCommand(message, args, logToFile);
     return true;
   }
 

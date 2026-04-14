@@ -283,6 +283,7 @@ export class DiscordBot {
       '!help',
       '!redeemprobe',
       '!redditpreview',
+      '!add_valid_account',
       '!notifycodes',
       '!notifyactivecodes',
     ].some((command) => lowerContent.startsWith(command));

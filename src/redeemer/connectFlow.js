@@ -46,6 +46,20 @@ function buildOwnedAccountId(userId, accountAlias) {
   return `${userId}-${normalizedAlias}`;
 }
 
+function buildValidationAccountId(accountAlias) {
+  const normalizedAlias = String(accountAlias || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/gu, '-')
+    .replace(/^-+|-+$/gu, '');
+
+  if (!normalizedAlias) {
+    throw new Error('Account alias is required.');
+  }
+
+  return `validation-${normalizedAlias}`;
+}
+
 function sanitizeAliasSegment(value) {
   const normalized = String(value || '')
     .trim()
@@ -200,18 +214,21 @@ export async function createRedeemConnectRequest({
   game,
   games,
   server,
+  validationAccount = false,
 }) {
   await loadConnectRequests();
   cleanupExpiredConnectRequests();
   const token = crypto.randomBytes(24).toString('hex');
   const normalizedGames = Array.isArray(games) && games.length > 0 ? [...new Set(games)] : [game];
   const existingAccounts = await listRedeemerAccounts().catch(() => []);
-  const existingOwnedAccount = findExistingOwnedAccount({
-    userId,
-    games: normalizedGames,
-    server,
-    existingAccounts,
-  });
+  const existingOwnedAccount = validationAccount
+    ? null
+    : findExistingOwnedAccount({
+      userId,
+      games: normalizedGames,
+      server,
+      existingAccounts,
+    });
   const resolvedAccountAlias = String(accountAlias || '').trim()
     || existingOwnedAccount?.label
     || buildGeneratedAccountAlias({
@@ -221,16 +238,21 @@ export async function createRedeemConnectRequest({
       server,
       existingAccounts,
     });
-  const accountId = existingOwnedAccount?.id || buildOwnedAccountId(userId, resolvedAccountAlias);
+  const accountId = existingOwnedAccount?.id || (
+    validationAccount
+      ? buildValidationAccountId(resolvedAccountAlias)
+      : buildOwnedAccountId(userId, resolvedAccountAlias)
+  );
   const request = {
     token,
-    userId,
-    userTag,
+    userId: validationAccount ? '' : userId,
+    userTag: validationAccount ? '' : userTag,
     accountAlias: resolvedAccountAlias,
     accountId,
     game,
     games: normalizedGames,
     server,
+    validationAccount,
     createdAt: nowMs(),
     expiresAt: nowMs() + webConfig.redeemConnectTtlMs,
     usedAt: 0,
@@ -240,6 +262,12 @@ export async function createRedeemConnectRequest({
   pendingConnectRequests.set(token, request);
   await persistConnectRequests();
   return request;
+}
+
+function getConnectActorLabel(request) {
+  return request.validationAccount
+    ? `validation account ${request.accountAlias}`
+    : request.userTag;
 }
 
 async function getConnectRequest(token) {
@@ -764,7 +792,7 @@ export function registerRedeemConnectRoutes(app) {
     await mutateConnectRequest(req.params.token, (draft) => {
       draft.status = 'processing';
     });
-    logToFile(`Redeem connect started for ${request.userTag}: ${request.accountAlias} (${request.game})`).catch(() => {});
+    logToFile(`Redeem connect started for ${getConnectActorLabel(request)}: ${request.accountAlias} (${request.game})`).catch(() => {});
 
     try {
       const storageState = await loginWithCredentials({
@@ -773,14 +801,14 @@ export function registerRedeemConnectRoutes(app) {
         login,
         password,
         onStep: (message) => {
-          logToFile(`Redeem connect step for ${request.userTag}: ${message}`).catch(() => {});
+          logToFile(`Redeem connect step for ${getConnectActorLabel(request)}: ${message}`).catch(() => {});
         },
       });
 
       await upsertRedeemerAccount({
         accountId: request.accountId,
-        ownerUserId: request.userId,
-        ownerUserTag: request.userTag,
+        ownerUserId: request.validationAccount ? '' : request.userId,
+        ownerUserTag: request.validationAccount ? '' : request.userTag,
         label: request.accountAlias,
         games: request.games,
         server: request.server,
@@ -791,7 +819,7 @@ export function registerRedeemConnectRoutes(app) {
         draft.usedAt = nowMs();
         draft.status = 'completed';
       });
-      logToFile(`Redeem account connected for ${request.userTag}: ${request.accountAlias} (${request.game})`).catch(() => {});
+      logToFile(`Redeem account connected for ${getConnectActorLabel(request)}: ${request.accountAlias} (${request.game})`).catch(() => {});
       res.send(renderConnectPage({
         request: {
           ...request,
@@ -804,7 +832,7 @@ export function registerRedeemConnectRoutes(app) {
       await mutateConnectRequest(req.params.token, (draft) => {
         draft.status = 'pending';
       });
-      logToFile(`Redeem connect failed for ${request.userTag}: ${error.message}`, 'ERROR').catch(() => {});
+      logToFile(`Redeem connect failed for ${getConnectActorLabel(request)}: ${error.message}`, 'ERROR').catch(() => {});
       res.status(500).send(renderConnectPage({
         request,
         errorMessage: error.message,
@@ -861,8 +889,8 @@ export function registerRedeemConnectRoutes(app) {
 
       await upsertRedeemerAccount({
         accountId: request.accountId,
-        ownerUserId: request.userId,
-        ownerUserTag: request.userTag,
+        ownerUserId: request.validationAccount ? '' : request.userId,
+        ownerUserTag: request.validationAccount ? '' : request.userTag,
         label: request.accountAlias,
         games: request.games,
         server: request.server,
@@ -873,7 +901,7 @@ export function registerRedeemConnectRoutes(app) {
         draft.usedAt = nowMs();
         draft.status = 'completed';
       });
-      logToFile(`Redeem helper upload completed for ${request.userTag}: ${request.accountAlias} (${request.games.join(',')})`).catch(() => {});
+      logToFile(`Redeem helper upload completed for ${getConnectActorLabel(request)}: ${request.accountAlias} (${request.games.join(',')})`).catch(() => {});
       res.json({
         ok: true,
         message: 'Encrypted session uploaded successfully.',
@@ -882,7 +910,7 @@ export function registerRedeemConnectRoutes(app) {
       await mutateConnectRequest(req.params.token, (draft) => {
         draft.status = 'pending';
       });
-      logToFile(`Redeem helper upload failed for ${request.userTag}: ${error.message}`, 'ERROR').catch(() => {});
+      logToFile(`Redeem helper upload failed for ${getConnectActorLabel(request)}: ${error.message}`, 'ERROR').catch(() => {});
       res.status(500).json({ error: error.message });
     }
   });
