@@ -16,6 +16,7 @@ How to use:
 from __future__ import annotations
 
 import json
+import hashlib
 import re
 import sys
 import time
@@ -37,6 +38,9 @@ LANG = "ru"
 LANG_RPC = "ru-ru"
 REQUEST_TIMEOUT = 20
 CRIMSONWITCH_FETCH_DELAY_SECONDS = 1.0
+HISTORY_FILE = "storage/standalone-crimsonwitch-history.json"
+REDEEM_RETRY_DELAY_SECONDS = 5
+REDEEM_MAX_ATTEMPTS = 3
 
 
 ACCOUNTS = [
@@ -114,6 +118,78 @@ def normalize_text(value: Any) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip()
 
 
+def get_account_history_key(account: dict[str, Any]) -> str:
+    explicit_key = normalize_text(account.get("account_key", ""))
+    if explicit_key:
+        return explicit_key
+
+    account_name = normalize_text(account.get("account_name", "account"))
+    token = normalize_text(account.get("token", ""))
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()[:12] if token else "no-token"
+    return f"{account_name}::{token_hash}"
+
+
+def load_history() -> dict[str, Any]:
+    try:
+        with open(HISTORY_FILE, "r", encoding="utf-8") as handle:
+            parsed = json.load(handle)
+            return parsed if isinstance(parsed, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except Exception:
+        return {}
+
+
+def save_history(history: dict[str, Any]) -> None:
+    import os
+
+    os.makedirs(os.path.dirname(HISTORY_FILE), exist_ok=True)
+    with open(HISTORY_FILE, "w", encoding="utf-8") as handle:
+        json.dump(history, handle, ensure_ascii=False, indent=2)
+
+
+def is_activated_status(status: str) -> bool:
+    normalized = normalize_text(status).lower()
+    return normalized in {"success", "already_redeemed"}
+
+
+def was_code_already_activated(
+    history: dict[str, Any],
+    *,
+    account_key: str,
+    game_key: str,
+    code: str,
+) -> bool:
+    return bool(
+        history
+        .get("accounts", {})
+        .get(account_key, {})
+        .get(game_key, {})
+        .get(code.upper(), {})
+        .get("activated", False)
+    )
+
+
+def record_code_result(
+    history: dict[str, Any],
+    *,
+    account_key: str,
+    game_key: str,
+    code: str,
+    status: str,
+    message: str,
+) -> None:
+    accounts = history.setdefault("accounts", {})
+    account_bucket = accounts.setdefault(account_key, {})
+    game_bucket = account_bucket.setdefault(game_key, {})
+    game_bucket[code.upper()] = {
+        "activated": is_activated_status(status),
+        "status": status,
+        "message": message,
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+
+
 def build_session(cookie_header: str) -> requests.Session:
     session = requests.Session()
     session.headers.update(
@@ -124,6 +200,13 @@ def build_session(cookie_header: str) -> requests.Session:
             "Cookie": cookie_header.strip(),
         }
     )
+    session.trust_env = False
+    return session
+
+
+def build_plain_session() -> requests.Session:
+    session = requests.Session()
+    session.headers.update({"User-Agent": USER_AGENT})
     session.trust_env = False
     return session
 
@@ -186,7 +269,7 @@ def classify_result(message: str, retcode: int | None) -> str:
         return "expired"
     if retcode == -2003 or re.search(r"invalid|does not exist|redemption code error|cannot be redeemed", normalized, re.I):
         return "invalid"
-    if re.search(r"cooldown|try again in \d+ second", normalized, re.I):
+    if re.search(r"cooldown|try again in \d+ second|попробуйте снова через \d+ сек|обмен ещё не доступен", normalized, re.I):
         return "cooldown"
     if re.search(r"select character|select role|select uid|select nickname|character not found", normalized, re.I):
         return "character_required"
@@ -218,7 +301,7 @@ def fetch_json(
 
 def parse_crimsonwitch_codes(slug: str) -> list[tuple[str, str]]:
     url = f"https://www.crimsonwitch.com/codes/{slug}"
-    response = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=REQUEST_TIMEOUT)
+    response = build_plain_session().get(url, timeout=REQUEST_TIMEOUT)
     response.raise_for_status()
 
     normalized_html = response.text.replace('\\"', '"')
@@ -251,9 +334,11 @@ def parse_crimsonwitch_codes(slug: str) -> list[tuple[str, str]]:
     return entries
 
 
-def get_game_codes() -> dict[str, list[tuple[str, str]]]:
+def get_game_codes(selected_game_keys: set[str] | None = None) -> dict[str, list[tuple[str, str]]]:
     results: dict[str, list[tuple[str, str]]] = {}
     for game_key, config in GAME_CONFIGS.items():
+        if selected_game_keys is not None and game_key not in selected_game_keys:
+            continue
         print(f"[codes] Fetching {config.label} codes from Crimson Witch...")
         results[game_key] = parse_crimsonwitch_codes(config.slug)
         print(f"[codes] {config.label}: {len(results[game_key])} code(s)")
@@ -294,7 +379,8 @@ def resolve_role(session: requests.Session, config: GameConfig, server_label: st
             }
 
         status_code, payload, _ = fetch_json(session, url, headers=headers)
-        role_list = payload.get("data", {}).get("list", []) if isinstance(payload, dict) else []
+        data = payload.get("data") if isinstance(payload, dict) else None
+        role_list = data.get("list", []) if isinstance(data, dict) else []
         if status_code == 200 and role_list:
             return role_list[0], region
     return None, ""
@@ -367,8 +453,10 @@ def redeem_code(
         return "unknown", normalize_text(raw_text) or f"HTTP {status_code}"
 
     retcode = payload.get("retcode")
+    data = payload.get("data")
+    data_message = data.get("msg") if isinstance(data, dict) else ""
     message = (
-        payload.get("data", {}).get("msg")
+        data_message
         or payload.get("message")
         or payload.get("msg")
         or raw_text
@@ -376,19 +464,41 @@ def redeem_code(
     return classify_result(str(message), retcode), normalize_text(message)
 
 
-def run_account_game(account: dict[str, Any], game_key: str, codes: list[tuple[str, str]]) -> None:
+def should_retry_redeem(status: str, message: str) -> bool:
+    if normalize_text(status).lower() == "cooldown":
+        return True
+
+    return bool(
+        re.search(r"try again in \d+ second|попробуйте снова через \d+ сек|обмен ещё не доступен", normalize_text(message), re.I)
+    )
+
+
+def run_account_game(
+    account: dict[str, Any],
+    game_key: str,
+    codes: list[tuple[str, str]],
+    history: dict[str, Any],
+) -> None:
     config = GAME_CONFIGS[game_key]
     session = build_session(str(account.get("token", "")))
     account_name = account.get("account_name", "Account")
+    account_key = get_account_history_key(account)
     server = str(account.get("server", "")).strip()
 
     print(f"\n[{account_name}] {config.label}")
     ok, verify_message = verify_session(session, config)
-    if not ok:
+    role, region = None, ""
+
+    if not ok and config.key == "zzz":
+        print(f"  verifyCookieToken failed for ZZZ, trying role lookup anyway: {verify_message}")
+        role, region = resolve_role(session, config, server)
+
+    if not ok and not role:
         print(f"  session invalid: {verify_message}")
         return
 
-    role, region = resolve_role(session, config, server)
+    if not role:
+        role, region = resolve_role(session, config, server)
     if not role:
         print(f"  role not found for server={server or 'auto'}")
         return
@@ -398,7 +508,31 @@ def run_account_game(account: dict[str, Any], game_key: str, codes: list[tuple[s
     print(f"  role: {nickname} ({uid}) region={region}")
 
     for code, description in codes:
-        status, message = redeem_code(session, config, role, region, code)
+        if was_code_already_activated(history, account_key=account_key, game_key=game_key, code=code):
+            print(f"  {code}: skipped -> already recorded as activated locally")
+            continue
+
+        status = "unknown"
+        message = ""
+        for attempt in range(1, REDEEM_MAX_ATTEMPTS + 1):
+            status, message = redeem_code(session, config, role, region, code)
+            if not should_retry_redeem(status, message) or attempt >= REDEEM_MAX_ATTEMPTS:
+                break
+
+            print(
+                f"  {code}: cooldown -> {message} | retrying in {REDEEM_RETRY_DELAY_SECONDS} sec "
+                f"(attempt {attempt + 1}/{REDEEM_MAX_ATTEMPTS})"
+            )
+            time.sleep(REDEEM_RETRY_DELAY_SECONDS)
+
+        record_code_result(
+            history,
+            account_key=account_key,
+            game_key=game_key,
+            code=code,
+            status=status,
+            message=message,
+        )
         suffix = f" | {description}" if description else ""
         print(f"  {code}: {status} -> {message}{suffix}")
         time.sleep(0.7)
@@ -422,11 +556,20 @@ def validate_accounts() -> None:
 
 def main() -> int:
     validate_accounts()
-    all_codes = get_game_codes()
+    history = load_history()
+    selected_game_keys = {
+        game_key
+        for account in ACCOUNTS
+        for game_key in account["games"]
+        if game_key in GAME_CONFIGS
+    }
+    all_codes = get_game_codes(selected_game_keys)
 
     for account in ACCOUNTS:
         for game_key in account["games"]:
-            run_account_game(account, game_key, all_codes.get(game_key, []))
+            run_account_game(account, game_key, all_codes.get(game_key, []), history)
+
+    save_history(history)
 
     return 0
 

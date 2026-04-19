@@ -22,11 +22,19 @@ The script:
 
 - Python `3.10+`
 - `requests`
+- Node.js + Playwright if you want automatic local cookie capture
 
 Install dependency:
 
 ```bash
 pip install requests
+```
+
+If you want to capture cookies automatically in a browser:
+
+```bash
+npm install
+npx playwright install chromium
 ```
 
 ## Configuration
@@ -81,6 +89,21 @@ ltoken_v2=...; ltuid_v2=...;
 
 You can usually obtain it from an already authenticated HoYoLab / HoYoverse browser session.
 
+### Automatic local cookie capture
+
+There is also a fully standalone helper script that opens a browser, waits for your HoYoLab login, hydrates the session, and saves the cookies locally without encryption:
+
+```bash
+node scripts/standalone_capture_cookies.mjs --game zzz
+```
+
+It saves:
+
+- `storage/standalone-cookies/zzz-storageState.json`
+- `storage/standalone-cookies/zzz-cookie-header.txt`
+
+Then copy the content of `zzz-cookie-header.txt` into the `token` field inside `ACCOUNTS`.
+
 Important:
 
 - Use your own account only
@@ -113,6 +136,7 @@ python scripts/standalone_crimsonwitch_auto_redeem.py
 - `Genshin` uses the direct `webExchangeCdkey` endpoint
 - `HSR` uses the `webExchangeCdkeyRisk` endpoint
 - `ZZZ` uses the `webExchangeCdkeyRisk` endpoint and includes the required `x-rpc-signgame: zzz` header
+- `ZZZ` also has a standalone fallback: if `verifyCookieToken` rejects the session, the script still tries role lookup before treating the cookies as unusable
 
 ## Limitations
 
