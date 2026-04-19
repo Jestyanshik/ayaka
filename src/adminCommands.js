@@ -363,7 +363,7 @@ async function handleAddValidationAccountCommand(message, args, logToFile) {
 
   const connectUrl = buildRedeemConnectUrl(request.token);
   const helperDownloadUrl = buildRedeemHelperDownloadUrl();
-  const helperCommand = `npm run redeem:helper -- --connect ${connectUrl}`;
+  const helperCommand = `Start-RedeemHelper.cmd "${connectUrl}"`;
 
   logToFile(`Validation redeem account connect link created: alias=${alias} games=${uniqueGames.join(',')} server=${server.label}`);
   await sendAdminResponse(

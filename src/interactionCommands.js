@@ -326,7 +326,7 @@ export async function handleRedeemConnectInteraction({ interaction }) {
 
   const connectUrl = buildRedeemConnectUrl(request.token);
   const helperDownloadUrl = buildRedeemHelperDownloadUrl();
-  const helperCommand = `npm run redeem:helper -- --connect ${connectUrl}`;
+  const helperCommand = `Start-RedeemHelper.cmd "${connectUrl}"`;
 
   await interaction.editReply({
     content: [

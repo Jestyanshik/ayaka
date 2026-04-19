@@ -282,7 +282,7 @@ async function getConnectRequest(token) {
 }
 
 function buildHelperCommand(token) {
-  return `npm run redeem:helper -- --connect ${buildRedeemConnectUrl(token)}`;
+  return `Start-RedeemHelper.cmd "${buildRedeemConnectUrl(token)}"`;
 }
 
 export function buildRedeemHelperDownloadUrl() {

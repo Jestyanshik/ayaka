@@ -17,10 +17,13 @@ const BLANK_POPUP_CLOSE_DELAY_MS = 1500;
 function printUsage() {
   console.log([
     'Usage:',
-    '  npm run redeem:helper -- --connect <connect-url>',
+    '  node src/redeemer-helper.js --connect <connect-url>',
     '',
     'Example:',
-    '  npm run redeem:helper -- --connect https://your-host/redeem/connect/<token>',
+    '  node src/redeemer-helper.js --connect https://your-host/redeem/connect/<token>',
+    '',
+    'Windows without installed Node.js:',
+    '  Use Start-RedeemHelper.cmd from redeem-helper-windows.zip',
   ].join('\n'));
 }
 
