@@ -102,6 +102,15 @@ const commands = [
           { name: 'Zenless Zone Zero', value: 'zzz' },
         ],
       },
+      {
+        name: 'style',
+        description: 'Choose how the codes are displayed.',
+        type: ApplicationCommandOptionType.String,
+        choices: [
+          { name: 'Compact', value: 'compact' },
+          { name: 'Cards', value: 'cards' },
+        ],
+      },
     ],
   },
   {

@@ -1,4 +1,4 @@
-import { MessageFlags } from 'discord.js';
+import { EmbedBuilder, MessageFlags } from 'discord.js';
 import { listSubscriberRows, upsertSubscriberPreferences } from './subscribers.js';
 import { getGameLabel } from './gameCatalog.js';
 import { buildUserSource, publishCodeSubmission, validateManualSubmissionCodes } from './codePosting.js';
@@ -12,7 +12,7 @@ import {
   createRedeemConnectRequest,
 } from './redeemer/connectFlow.js';
 import { listRedeemerAccounts } from './redeemer/accountStore.js';
-import { getRedeemServer } from './redeemer/constants.js';
+import { getRedeemGame, getRedeemServer } from './redeemer/constants.js';
 import {
   GetCurrentActiveCodesGI,
   GetCurrentActiveCodesHSR,
@@ -29,6 +29,57 @@ function chunkArray(items, chunkSize) {
   return chunks;
 }
 
+function chunkLines(lines, maxLength = 1000) {
+  const chunks = [];
+  let currentChunk = '';
+
+  for (const line of lines) {
+    const nextChunk = currentChunk ? `${currentChunk}\n${line}` : line;
+    if (nextChunk.length <= maxLength) {
+      currentChunk = nextChunk;
+      continue;
+    }
+
+    if (currentChunk) {
+      chunks.push(currentChunk);
+    }
+    currentChunk = line;
+  }
+
+  if (currentChunk) {
+    chunks.push(currentChunk);
+  }
+
+  return chunks;
+}
+
+function buildCurrentCodesLink(gameKey, code) {
+  return `${getRedeemGame(gameKey).redeemUrl}?code=${encodeURIComponent(code)}`;
+}
+
+function buildCurrentCodesCompactPayload(rows, config) {
+  const codeLines = rows.map((row) => `[${row.code}](${buildCurrentCodesLink(config.gameKey, row.code)})`);
+  const codeChunks = chunkLines(codeLines, 1000).slice(0, 25);
+  const embed = new EmbedBuilder()
+    .setColor(config.color)
+    .setTitle(`${config.label}: Current Active Codes`)
+    .setFooter({ text: `Active codes: ${rows.length}` })
+    .setTimestamp(new Date());
+
+  codeChunks.forEach((chunk, index) => {
+    embed.addFields({
+      name: index === 0 ? 'Codes' : `Codes ${index + 1}`,
+      value: chunk,
+      inline: false,
+    });
+  });
+
+  return {
+    embeds: [embed],
+    allowedMentions: { parse: [] },
+  };
+}
+
 function getCurrentCodesConfig(gameKey) {
   switch (String(gameKey || '').trim().toLowerCase()) {
     case 'genshin':
@@ -36,18 +87,24 @@ function getCurrentCodesConfig(gameKey) {
         label: 'Genshin Impact',
         fetcher: GetCurrentActiveCodesGI,
         game: CONSTS.Games.Genshin_Impact,
+        gameKey: 'genshin',
+        color: 0x2EC4B6,
       };
     case 'hsr':
       return {
         label: 'Honkai: Star Rail',
         fetcher: GetCurrentActiveCodesHSR,
         game: CONSTS.Games.HSR,
+        gameKey: 'hsr',
+        color: 0x6C5CE7,
       };
     case 'zzz':
       return {
         label: 'Zenless Zone Zero',
         fetcher: GetCurrentActiveCodesZZZ,
         game: CONSTS.Games.ZZZ,
+        gameKey: 'zzz',
+        color: 0xFF7A00,
       };
     default:
       return null;
@@ -345,6 +402,7 @@ export async function handleCurrentCodesInteraction({ interaction }) {
   await interaction.deferReply();
 
   const gameKey = interaction.options.getString('game', true);
+  const style = String(interaction.options.getString('style') || 'compact').trim().toLowerCase();
   const config = getCurrentCodesConfig(gameKey);
 
   if (!config) {
@@ -360,24 +418,30 @@ export async function handleCurrentCodesInteraction({ interaction }) {
     return;
   }
 
-  const promoCodes = rows.map((row) => new CONSTS.PromoCodeInfo(row.code, row.description || ''));
-  const promoCodeChunks = chunkArray(promoCodes, botConfig.maxCodesPerMessage);
+  if (style === 'cards') {
+    const promoCodes = rows.map((row) => new CONSTS.PromoCodeInfo(row.code, row.description || ''));
+    const promoCodeChunks = chunkArray(promoCodes, botConfig.maxCodesPerMessage);
 
-  for (const [index, promoCodeChunk] of promoCodeChunks.entries()) {
-    const messageData = await EmbedFromCodes(promoCodeChunk, config.game, 'compact');
-    const payload = {
-      flags: MessageFlags.IsComponentsV2,
-      ...messageData,
-      allowedMentions: { parse: [] },
-    };
+    for (const [index, promoCodeChunk] of promoCodeChunks.entries()) {
+      const messageData = await EmbedFromCodes(promoCodeChunk, config.game, 'compact');
+      const payload = {
+        flags: MessageFlags.IsComponentsV2,
+        ...messageData,
+        allowedMentions: { parse: [] },
+      };
 
-    if (index === 0) {
-      await interaction.editReply(payload);
-      continue;
+      if (index === 0) {
+        await interaction.editReply(payload);
+        continue;
+      }
+
+      await interaction.followUp(payload);
     }
 
-    await interaction.followUp(payload);
+    return;
   }
+
+  await interaction.editReply(buildCurrentCodesCompactPayload(rows, config));
 }
 
 export async function dispatchInteractionCommand({
