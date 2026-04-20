@@ -1,4 +1,10 @@
-import { EmbedBuilder, MessageFlags } from 'discord.js';
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  EmbedBuilder,
+  MessageFlags,
+} from 'discord.js';
 import { listSubscriberRows, upsertSubscriberPreferences } from './subscribers.js';
 import { getGameLabel } from './gameCatalog.js';
 import { buildUserSource, publishCodeSubmission, validateManualSubmissionCodes } from './codePosting.js';
@@ -24,18 +30,21 @@ function getCurrentCodesConfig(gameKey) {
         label: 'Genshin Impact',
         color: 0x2EC4B6,
         fetcher: GetCurrentActiveCodesGI,
+        redeemUrl: getRedeemGame('genshin').redeemUrl,
       };
     case 'hsr':
       return {
         label: 'Honkai: Star Rail',
         color: 0x6C5CE7,
         fetcher: GetCurrentActiveCodesHSR,
+        redeemUrl: getRedeemGame('hsr').redeemUrl,
       };
     case 'zzz':
       return {
         label: 'Zenless Zone Zero',
         color: 0xFF7A00,
         fetcher: GetCurrentActiveCodesZZZ,
+        redeemUrl: getRedeemGame('zzz').redeemUrl,
       };
     default:
       return null;
@@ -388,8 +397,16 @@ export async function handleCurrentCodesInteraction({ interaction }) {
     });
   });
 
+  const redeemButtonRow = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setLabel('Активировать промокод')
+      .setURL(config.redeemUrl)
+      .setStyle(ButtonStyle.Link),
+  );
+
   await interaction.editReply({
     embeds: [embed],
+    components: [redeemButtonRow],
     allowedMentions: { parse: [] },
   });
 }

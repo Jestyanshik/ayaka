@@ -408,7 +408,17 @@ def parse_prydwen_hsr() -> list[tuple[str, str]]:
 
 def parse_gamesradar_zzz() -> list[tuple[str, str]]:
     html = fetch_html("https://www.gamesradar.com/games/action-rpg/zenless-zone-zero-codes/")
-    list_match = re.search(r'<div[^>]*id="article-body"[^>]*>.*?<ul>(.*?)</ul>', html, flags=re.IGNORECASE | re.DOTALL)
+    list_match = re.search(
+        r'<h2[^>]*id="section-zenless-zone-zero-codes"[^>]*>.*?</h2>\s*<ul[^>]*>(.*?)</ul>',
+        html,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not list_match:
+        list_match = re.search(
+            r'<a[^>]*id="elk-zenless-zone-zero-codes"[^>]*></a>.*?<ul[^>]*>(.*?)</ul>',
+            html,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
     if not list_match:
         return []
 
