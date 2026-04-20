@@ -3,6 +3,7 @@ import { listSubscriberRows, upsertSubscriberPreferences } from './subscribers.j
 import { getGameLabel } from './gameCatalog.js';
 import { buildUserSource, publishCodeSubmission, validateManualSubmissionCodes } from './codePosting.js';
 import { EmbedFromCodes } from './embedcreater.js';
+import { botConfig } from './config.js';
 import { logUserAction } from './logger.js';
 import * as CONSTS from './consts.js';
 import {
@@ -17,6 +18,16 @@ import {
   GetCurrentActiveCodesHSR,
   GetCurrentActiveCodesZZZ,
 } from './database.js';
+
+function chunkArray(items, chunkSize) {
+  const chunks = [];
+
+  for (let index = 0; index < items.length; index += chunkSize) {
+    chunks.push(items.slice(index, index + chunkSize));
+  }
+
+  return chunks;
+}
 
 function getCurrentCodesConfig(gameKey) {
   switch (String(gameKey || '').trim().toLowerCase()) {
@@ -350,13 +361,23 @@ export async function handleCurrentCodesInteraction({ interaction }) {
   }
 
   const promoCodes = rows.map((row) => new CONSTS.PromoCodeInfo(row.code, row.description || ''));
-  const messageData = await EmbedFromCodes(promoCodes, config.game, 'compact');
+  const promoCodeChunks = chunkArray(promoCodes, botConfig.maxCodesPerMessage);
 
-  await interaction.editReply({
-    flags: MessageFlags.IsComponentsV2,
-    ...messageData,
-    allowedMentions: { parse: [] },
-  });
+  for (const [index, promoCodeChunk] of promoCodeChunks.entries()) {
+    const messageData = await EmbedFromCodes(promoCodeChunk, config.game, 'compact');
+    const payload = {
+      flags: MessageFlags.IsComponentsV2,
+      ...messageData,
+      allowedMentions: { parse: [] },
+    };
+
+    if (index === 0) {
+      await interaction.editReply(payload);
+      continue;
+    }
+
+    await interaction.followUp(payload);
+  }
 }
 
 export async function dispatchInteractionCommand({
