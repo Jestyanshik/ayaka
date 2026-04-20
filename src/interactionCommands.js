@@ -1,13 +1,8 @@
-import {
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle,
-  EmbedBuilder,
-  MessageFlags,
-} from 'discord.js';
+import { MessageFlags } from 'discord.js';
 import { listSubscriberRows, upsertSubscriberPreferences } from './subscribers.js';
 import { getGameLabel } from './gameCatalog.js';
 import { buildUserSource, publishCodeSubmission, validateManualSubmissionCodes } from './codePosting.js';
+import { EmbedFromCodes } from './embedcreater.js';
 import { logUserAction } from './logger.js';
 import * as CONSTS from './consts.js';
 import {
@@ -16,7 +11,7 @@ import {
   createRedeemConnectRequest,
 } from './redeemer/connectFlow.js';
 import { listRedeemerAccounts } from './redeemer/accountStore.js';
-import { getRedeemGame, getRedeemServer } from './redeemer/constants.js';
+import { getRedeemServer } from './redeemer/constants.js';
 import {
   GetCurrentActiveCodesGI,
   GetCurrentActiveCodesHSR,
@@ -28,51 +23,24 @@ function getCurrentCodesConfig(gameKey) {
     case 'genshin':
       return {
         label: 'Genshin Impact',
-        color: 0x2EC4B6,
         fetcher: GetCurrentActiveCodesGI,
-        redeemUrl: getRedeemGame('genshin').redeemUrl,
+        game: CONSTS.Games.Genshin_Impact,
       };
     case 'hsr':
       return {
         label: 'Honkai: Star Rail',
-        color: 0x6C5CE7,
         fetcher: GetCurrentActiveCodesHSR,
-        redeemUrl: getRedeemGame('hsr').redeemUrl,
+        game: CONSTS.Games.HSR,
       };
     case 'zzz':
       return {
         label: 'Zenless Zone Zero',
-        color: 0xFF7A00,
         fetcher: GetCurrentActiveCodesZZZ,
-        redeemUrl: getRedeemGame('zzz').redeemUrl,
+        game: CONSTS.Games.ZZZ,
       };
     default:
       return null;
   }
-}
-
-function chunkLines(lines, maxLength = 1000) {
-  const chunks = [];
-  let currentChunk = '';
-
-  for (const line of lines) {
-    const nextChunk = currentChunk ? `${currentChunk}\n${line}` : line;
-    if (nextChunk.length <= maxLength) {
-      currentChunk = nextChunk;
-      continue;
-    }
-
-    if (currentChunk) {
-      chunks.push(currentChunk);
-    }
-    currentChunk = line;
-  }
-
-  if (currentChunk) {
-    chunks.push(currentChunk);
-  }
-
-  return chunks;
 }
 
 export async function handleSubscribeInteraction({ interaction, logToFile }) {
@@ -381,32 +349,12 @@ export async function handleCurrentCodesInteraction({ interaction }) {
     return;
   }
 
-  const codeLines = rows.map((row) => `\`${row.code}\``);
-  const codeChunks = chunkLines(codeLines, 1000).slice(0, 25);
-  const embed = new EmbedBuilder()
-    .setColor(config.color)
-    .setTitle(`${config.label}: Current Active Codes`)
-    .setFooter({ text: `Active codes: ${rows.length}` })
-    .setTimestamp(new Date());
-
-  codeChunks.forEach((chunk, index) => {
-    embed.addFields({
-      name: index === 0 ? 'Codes' : `Codes ${index + 1}`,
-      value: chunk,
-      inline: false,
-    });
-  });
-
-  const redeemButtonRow = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setLabel('Активировать промокод')
-      .setURL(config.redeemUrl)
-      .setStyle(ButtonStyle.Link),
-  );
+  const promoCodes = rows.map((row) => new CONSTS.PromoCodeInfo(row.code, row.description || ''));
+  const messageData = await EmbedFromCodes(promoCodes, config.game, 'compact');
 
   await interaction.editReply({
-    embeds: [embed],
-    components: [redeemButtonRow],
+    flags: MessageFlags.IsComponentsV2,
+    ...messageData,
     allowedMentions: { parse: [] },
   });
 }
