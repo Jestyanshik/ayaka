@@ -792,11 +792,11 @@ function renderRemoteConnectPage({ request }) {
   });
 
   return `<!doctype html>
-<html lang="en">
+<html lang="ru">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Remote Browser Connect</title>
+  <title>Удалённое подключение браузера</title>
   <style>
     body { margin: 0; font-family: system-ui, sans-serif; background: #0f1720; color: #edf2f7; }
     .wrap { width: min(1400px, calc(100vw - 24px)); margin: 12px auto 24px; display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr) 320px; }
@@ -824,6 +824,8 @@ function renderRemoteConnectPage({ request }) {
     .small { font-size: 13px; }
     .status { min-height: 40px; white-space: pre-wrap; }
     code { color: #dbe7ff; }
+    .tips { margin: 0; padding-left: 18px; display: grid; gap: 8px; }
+    .tips strong { color: #fff; }
     .input-modal[hidden] { display: none; }
     .input-modal { position: absolute; inset: 0; background: rgba(3, 7, 18, .72); display: grid; place-items: center; padding: 18px; }
     .input-card { width: min(420px, calc(100% - 24px)); background: #111827; border: 1px solid #334155; border-radius: 16px; box-shadow: 0 20px 48px rgba(0,0,0,.35); padding: 16px; display: grid; gap: 12px; }
@@ -842,53 +844,72 @@ function renderRemoteConnectPage({ request }) {
   <div class="wrap">
     <section class="panel">
       <div class="panel-header">
-        <h1>Remote Browser Connect</h1>
-        <button class="success save-inline" id="save-btn" type="button">Save session</button>
+        <h1>Удалённое подключение браузера</h1>
+        <button class="success save-inline" id="save-btn" type="button">Сохранить сессию</button>
       </div>
-      <p>Open the official HoYoLab page in the remote browser, complete login and captcha manually, then save the session.</p>
+      <p>Открой официальный HoYoLab в удалённом браузере, войди в аккаунт вручную, пройди капчу и только после этого сохрани сессию.</p>
       <div class="meta">
-        <div><strong>User:</strong> ${escapeHtml(request.userTag)}</div>
-        <div><strong>Games:</strong> ${escapeHtml(gameLabels.join(', '))}</div>
-        <div><strong>Server:</strong> ${escapeHtml(request.server || 'Not set')}</div>
+        <div><strong>Пользователь:</strong> ${escapeHtml(request.userTag)}</div>
+        <div><strong>Игры:</strong> ${escapeHtml(gameLabels.join(', '))}</div>
+        <div><strong>Сервер:</strong> ${escapeHtml(request.server || 'Не выбран')}</div>
       </div>
       <div class="viewport-shell" id="viewport-shell">
-        <div class="placeholder" id="placeholder">Press <strong>Start remote browser session</strong> to launch the browser.</div>
-        <img id="viewport" alt="Remote browser viewport" hidden />
+        <div class="placeholder" id="placeholder">Нажми <strong>Запустить удалённый браузер</strong>, чтобы открыть страницу входа.</div>
+        <img id="viewport" alt="Удалённый браузер" hidden />
         <div class="input-modal" id="input-modal" hidden>
           <div class="input-card">
             <div>
-              <h3 id="input-modal-title">Enter text</h3>
-              <p id="input-modal-hint">Type into the focused field in the remote browser.</p>
+              <h3 id="input-modal-title">Ввод текста</h3>
+              <p id="input-modal-hint">Введи текст в выбранное поле удалённого браузера.</p>
             </div>
             <input id="modal-input" type="text" autocomplete="off" />
             <div class="input-actions">
-              <button id="modal-cancel-btn" type="button">Cancel</button>
-              <button class="primary" id="modal-submit-btn" type="button">Send text</button>
+              <button id="modal-cancel-btn" type="button">Отмена</button>
+              <button class="primary" id="modal-submit-btn" type="button">Ввести</button>
             </div>
           </div>
         </div>
       </div>
     </section>
     <aside class="sidebar">
-      <h2>Controls</h2>
+      <h2>Управление</h2>
       <div class="grid">
-        <button class="primary" id="start-btn" type="button">Start remote browser session</button>
-        <button id="refresh-btn" type="button">Refresh screenshot</button>
+        <button class="primary" id="start-btn" type="button">Запустить удалённый браузер</button>
+        <button id="refresh-btn" type="button">Обновить экран</button>
         <div class="row">
-          <button id="back-btn" type="button">Back</button>
-          <button id="reload-btn" type="button">Reload</button>
+          <button id="back-btn" type="button">Назад</button>
+          <button id="reload-btn" type="button">Перезагрузить</button>
         </div>
         <div class="row">
-          <button id="scroll-up-btn" type="button">Scroll up</button>
-          <button id="scroll-down-btn" type="button">Scroll down</button>
+          <button id="scroll-up-btn" type="button">Прокрутить вверх</button>
+          <button id="scroll-down-btn" type="button">Прокрутить вниз</button>
         </div>
         <div class="row3">
           <button id="tab-btn" type="button">Tab</button>
           <button id="enter-btn" type="button">Enter</button>
           <button id="backspace-btn" type="button">Backspace</button>
         </div>
-        <div class="status" id="status">Waiting to start.</div>
-        <div class="small">Tip: click an input field to open a text popup, drag on the screenshot for slider captcha, then click Save session.</div>
+        <div class="small">
+          <strong>Последовательность действий:</strong>
+          <ol class="tips">
+            <li>Нажми <strong>Запустить удалённый браузер</strong>.</li>
+            <li>Если открылся экран наград, нажми на область вроде <strong>Day 1</strong> или на кнопку входа, чтобы появилось окно авторизации.</li>
+            <li>Нажми на поле логина или пароля прямо на скриншоте. После клика откроется окно ввода.</li>
+            <li>Для пароля поле ввода откроется со звёздочками, пароль на странице не показывается.</li>
+            <li>Если появилась слайдер-капча, зажми ползунок на скриншоте и протяни его вправо.</li>
+            <li>После успешного входа нажми <strong>Сохранить сессию</strong>.</li>
+          </ol>
+        </div>
+        <div class="small">
+          <strong>Подсказки:</strong>
+          <ul class="tips">
+            <li>Если после клика ничего не произошло, попробуй ещё раз и затем нажми <strong>Обновить экран</strong>.</li>
+            <li>Кнопки <strong>Tab</strong>, <strong>Enter</strong> и <strong>Backspace</strong> помогают, если элементы на странице плохо ловят клик.</li>
+            <li>Если окно авторизации не помещается, используй прокрутку.</li>
+            <li>Сохранять сессию нужно только после того, как видно, что ты уже вошёл в HoYoLab.</li>
+          </ul>
+        </div>
+        <div class="status" id="status">Ожидание запуска.</div>
       </div>
     </aside>
   </div>
@@ -905,7 +926,6 @@ function renderRemoteConnectPage({ request }) {
     let pollTimer = null;
     let refreshInFlight = false;
     let pointerStart = null;
-    let suppressViewportClick = false;
     let pendingFieldType = 'text';
 
     function setStatus(message) {
@@ -921,10 +941,10 @@ function renderRemoteConnectPage({ request }) {
 
     function showInputModal(fieldInfo = {}) {
       pendingFieldType = fieldInfo.type === 'password' ? 'password' : 'text';
-      modalTitle.textContent = pendingFieldType === 'password' ? 'Enter password' : 'Enter text';
+      modalTitle.textContent = pendingFieldType === 'password' ? 'Ввод пароля' : 'Ввод текста';
       modalHint.textContent = pendingFieldType === 'password'
-        ? 'Your input is hidden locally and sent to the focused password field.'
-        : 'The text will be typed into the currently focused field in the remote browser.';
+        ? 'Ввод скрыт звёздочками и будет отправлен в выбранное поле пароля.'
+        : 'Текст будет введён в текущее активное поле удалённого браузера.';
       modalInput.type = pendingFieldType;
       modalInput.value = '';
       inputModal.hidden = false;
@@ -973,14 +993,14 @@ function renderRemoteConnectPage({ request }) {
           viewport.hidden = false;
           viewport.src = '/redeem/remote/' + token + '/screenshot?ts=' + Date.now();
         }
-        setStatus('Status: ' + (state.started ? 'active' : 'idle') + '\\nURL: ' + (state.url || 'not loaded') + '\\nTitle: ' + (state.title || 'unknown'));
+        setStatus('Статус: ' + (state.started ? 'активен' : 'ожидание') + '\\nURL: ' + (state.url || 'не загружен') + '\\nЗаголовок: ' + (state.title || 'неизвестно'));
       } finally {
         refreshInFlight = false;
       }
     }
 
     async function startSession() {
-      setStatus('Starting remote browser session...');
+      setStatus('Запускаю удалённый браузер...');
       await api('/redeem/remote/' + token + '/start', { method: 'POST' });
       await refreshState();
       if (!pollTimer) {
@@ -1000,6 +1020,17 @@ function renderRemoteConnectPage({ request }) {
     function runAction(action, payload = {}) {
       return postAction(action, payload)
         .then((result) => refreshState().then(() => result));
+    }
+
+    function handleViewportTap(x, y) {
+      return postAction('click', { x, y }).then((result) => {
+        if (result?.focusedField?.editable) {
+          showInputModal(result.focusedField);
+        } else {
+          hideInputModal();
+        }
+        return refreshState();
+      });
     }
 
     document.getElementById('start-btn').addEventListener('click', () => {
@@ -1035,7 +1066,7 @@ function renderRemoteConnectPage({ request }) {
     document.getElementById('modal-submit-btn').addEventListener('click', () => {
       const text = modalInput.value;
       if (!text) {
-        setStatus('Enter text first.');
+        setStatus('Сначала введи текст.');
         return;
       }
       runAction('type', { text }).then(() => {
@@ -1059,34 +1090,12 @@ function renderRemoteConnectPage({ request }) {
     });
     document.getElementById('save-btn').addEventListener('click', async () => {
       try {
-        setStatus('Saving session...');
+        setStatus('Сохраняю сессию...');
         const result = await api('/redeem/remote/' + token + '/finalize', { method: 'POST' });
         setStatus(result.message || 'Session saved.');
       } catch (error) {
         setStatus(error.message);
       }
-    });
-    viewport.addEventListener('click', (event) => {
-      if (suppressViewportClick) {
-        suppressViewportClick = false;
-        return;
-      }
-      if (pointerStart) {
-        return;
-      }
-      const rect = viewport.getBoundingClientRect();
-      const scaleX = viewportSize.width / rect.width;
-      const scaleY = viewportSize.height / rect.height;
-      const x = Math.round((event.clientX - rect.left) * scaleX);
-      const y = Math.round((event.clientY - rect.top) * scaleY);
-      postAction('click', { x, y }).then((result) => {
-        if (result?.focusedField?.editable) {
-          showInputModal(result.focusedField);
-        } else {
-          hideInputModal();
-        }
-        return refreshState();
-      }).catch((error) => setStatus(error.message));
     });
     viewport.addEventListener('pointerdown', (event) => {
       const rect = viewport.getBoundingClientRect();
@@ -1111,10 +1120,10 @@ function renderRemoteConnectPage({ request }) {
       pointerStart = null;
 
       if (Math.abs(endX - start.x) < 12 && Math.abs(endY - start.y) < 12) {
+        handleViewportTap(endX, endY).catch((error) => setStatus(error.message));
         return;
       }
 
-      suppressViewportClick = true;
       runAction('drag', {
         startX: start.x,
         startY: start.y,
@@ -1394,7 +1403,7 @@ export function registerRedeemConnectRoutes(app) {
   app.get('/redeem/remote/:token', async (req, res) => {
     const request = await getConnectRequest(req.params.token);
     if (!request) {
-      res.status(410).send('This remote connect link is invalid or expired.');
+      res.status(410).send('Эта ссылка удалённого подключения недействительна или уже истекла.');
       return;
     }
 
@@ -1404,7 +1413,7 @@ export function registerRedeemConnectRoutes(app) {
   app.post('/redeem/remote/:token/start', async (req, res) => {
     const request = await getConnectRequest(req.params.token);
     if (!request) {
-      res.status(410).json({ error: 'This remote connect link is invalid or expired.' });
+      res.status(410).json({ error: 'Эта ссылка удалённого подключения недействительна или уже истекла.' });
       return;
     }
 
@@ -1425,7 +1434,7 @@ export function registerRedeemConnectRoutes(app) {
   app.get('/redeem/remote/:token/state', async (req, res) => {
     const request = await getConnectRequest(req.params.token);
     if (!request) {
-      res.status(410).json({ error: 'This remote connect link is invalid or expired.' });
+      res.status(410).json({ error: 'Эта ссылка удалённого подключения недействительна или уже истекла.' });
       return;
     }
 
@@ -1446,14 +1455,14 @@ export function registerRedeemConnectRoutes(app) {
   app.get('/redeem/remote/:token/screenshot', async (req, res) => {
     const request = await getConnectRequest(req.params.token);
     if (!request) {
-      res.status(410).send('This remote connect link is invalid or expired.');
+      res.status(410).send('Эта ссылка удалённого подключения недействительна или уже истекла.');
       return;
     }
 
     const session = remoteBrowserSessions.get(req.params.token);
     const page = getRemoteBrowserPage(session);
     if (!page) {
-      res.status(409).send('Remote browser session has not started yet.');
+      res.status(409).send('Удалённая браузерная сессия ещё не запущена.');
       return;
     }
 
@@ -1474,14 +1483,14 @@ export function registerRedeemConnectRoutes(app) {
   app.post('/redeem/remote/:token/action', async (req, res) => {
     const request = await getConnectRequest(req.params.token);
     if (!request) {
-      res.status(410).json({ error: 'This remote connect link is invalid or expired.' });
+      res.status(410).json({ error: 'Эта ссылка удалённого подключения недействительна или уже истекла.' });
       return;
     }
 
     const session = remoteBrowserSessions.get(req.params.token);
     const page = getRemoteBrowserPage(session);
     if (!page) {
-      res.status(409).json({ error: 'Remote browser session has not started yet.' });
+      res.status(409).json({ error: 'Удалённая браузерная сессия ещё не запущена.' });
       return;
     }
 
@@ -1524,7 +1533,7 @@ export function registerRedeemConnectRoutes(app) {
           await page.goBack({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
           break;
         default:
-          res.status(400).json({ error: 'Unsupported action.' });
+          res.status(400).json({ error: 'Неподдерживаемое действие.' });
           return;
       }
 
@@ -1542,14 +1551,14 @@ export function registerRedeemConnectRoutes(app) {
   app.post('/redeem/remote/:token/finalize', async (req, res) => {
     const request = await getConnectRequest(req.params.token);
     if (!request) {
-      res.status(410).json({ error: 'This remote connect link is invalid or expired.' });
+      res.status(410).json({ error: 'Эта ссылка удалённого подключения недействительна или уже истекла.' });
       return;
     }
 
     const session = remoteBrowserSessions.get(req.params.token);
     const page = getRemoteBrowserPage(session);
     if (!session || !page) {
-      res.status(409).json({ error: 'Remote browser session has not started yet.' });
+      res.status(409).json({ error: 'Удалённая браузерная сессия ещё не запущена.' });
       return;
     }
 
@@ -1589,7 +1598,7 @@ export function registerRedeemConnectRoutes(app) {
       logToFile(`Remote browser connect completed for ${getConnectActorLabel(request)}: ${request.accountAlias} (${request.games.join(',')})`).catch(() => {});
       res.json({
         ok: true,
-        message: 'Session saved successfully. You can close this page and return to Discord.',
+        message: 'Сессия успешно сохранена. Эту страницу можно закрыть и вернуться в Discord.',
       });
     } catch (error) {
       await mutateConnectRequest(req.params.token, (draft) => {
