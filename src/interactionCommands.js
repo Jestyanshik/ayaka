@@ -8,6 +8,7 @@ import { logUserAction } from './logger.js';
 import * as CONSTS from './consts.js';
 import {
   buildRedeemConnectUrl,
+  buildRedeemRemoteConnectUrl,
   buildRedeemHelperDownloadUrl,
   createRedeemConnectRequest,
 } from './redeemer/connectFlow.js';
@@ -398,6 +399,48 @@ export async function handleRedeemConnectInteraction({ interaction }) {
   });
 }
 
+export async function handleRedeemConnectRemoteInteraction({ interaction }) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+  const serverKey = interaction.options.getString('server', true).trim().toLowerCase();
+  const requestedGames = [
+    interaction.options.getBoolean('genshin') ? 'genshin' : '',
+    interaction.options.getBoolean('hsr') ? 'hsr' : '',
+    interaction.options.getBoolean('zzz') ? 'zzz' : '',
+  ].filter(Boolean);
+  const server = getRedeemServer(serverKey);
+  const games = requestedGames.length > 0 ? requestedGames : ['genshin'];
+  const loginGame = games[0];
+  const gameLabels = games.map((gameKey) => getRedeemGame(gameKey).label);
+
+  const request = await createRedeemConnectRequest({
+    userId: interaction.user.id,
+    userTag: interaction.user.username || interaction.user.tag,
+    game: loginGame,
+    games,
+    server: server.label,
+  });
+
+  const remoteConnectUrl = buildRedeemRemoteConnectUrl(request.token);
+
+  await interaction.editReply({
+    content: [
+      `Ссылка для remote-browser подключения аккаунта (${server.label}):`,
+      remoteConnectUrl,
+      '',
+      `Игры: ${gameLabels.join(', ')}`,
+      '',
+      'Как это работает:',
+      '1. Откройте ссылку в браузере.',
+      '2. Нажмите Start remote browser session.',
+      '3. Войдите на официальной странице HoYoLab и вручную пройдите капчу.',
+      '4. Когда авторизация завершится, нажмите Save session.',
+      '',
+      'Важно: пароль не сохраняется, бот хранит только зашифрованные cookies сессии.',
+      'Ссылка одноразовая и действует 15 минут.',
+    ].join('\n'),
+  });
+}
 export async function handleCurrentCodesInteraction({ interaction }) {
   await interaction.deferReply();
 
@@ -471,6 +514,9 @@ export async function dispatchInteractionCommand({
       return true;
     case 'redeem-connect':
       await handleRedeemConnectInteraction({ interaction });
+      return true;
+    case 'redeem-connect-remote':
+      await handleRedeemConnectRemoteInteraction({ interaction });
       return true;
     case 'current_codes':
       await handleCurrentCodesInteraction({ interaction });

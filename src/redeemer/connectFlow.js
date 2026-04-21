@@ -15,9 +15,11 @@ import {
 } from './transportEncryption.js';
 
 const pendingConnectRequests = new Map();
+const remoteBrowserSessions = new Map();
 let connectRequestsLoaded = false;
 let connectRequestsWriteQueue = Promise.resolve();
 const BLANK_POPUP_CLOSE_DELAY_MS = 1500;
+const REMOTE_BROWSER_IDLE_TTL_MS = 10 * 60 * 1000;
 
 function nowMs() {
   return Date.now();
@@ -654,6 +656,311 @@ async function loginWithCredentials({
   }
 }
 
+function touchRemoteBrowserSession(session) {
+  session.lastActiveAt = nowMs();
+  return session;
+}
+
+function getRemoteBrowserPage(session) {
+  if (!session) {
+    return null;
+  }
+
+  if (session.page && !session.page.isClosed()) {
+    return session.page;
+  }
+
+  const openPages = session.context?.pages?.().filter((page) => !page.isClosed()) || [];
+  session.page = openPages[openPages.length - 1] || null;
+  return session.page;
+}
+
+async function closeRemoteBrowserSession(token) {
+  const session = remoteBrowserSessions.get(token);
+  if (!session) {
+    return;
+  }
+
+  remoteBrowserSessions.delete(token);
+  try {
+    await session.browser?.close();
+  } catch {
+    // ignore cleanup errors
+  }
+}
+
+async function cleanupExpiredRemoteBrowserSessions() {
+  const now = nowMs();
+
+  for (const [token, session] of remoteBrowserSessions.entries()) {
+    const expired = !session || (session.lastActiveAt + REMOTE_BROWSER_IDLE_TTL_MS) <= now;
+    const request = await getConnectRequest(token).catch(() => null);
+    if (!expired && request) {
+      continue;
+    }
+
+    await closeRemoteBrowserSession(token);
+  }
+}
+
+async function createRemoteBrowserSession(request) {
+  const { chromium } = await loadPlaywright();
+  const browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+  });
+  const page = await context.newPage();
+  const session = {
+    token: request.token,
+    browser,
+    context,
+    page,
+    createdAt: nowMs(),
+    lastActiveAt: nowMs(),
+    lastError: '',
+  };
+
+  context.on('page', async (popup) => {
+    if (popup.isClosed()) {
+      return;
+    }
+
+    await popup.waitForLoadState('domcontentloaded', { timeout: 20_000 }).catch(() => {});
+    session.page = popup;
+    touchRemoteBrowserSession(session);
+  });
+
+  watchBlankPopups(context, page, (message) => {
+    logToFile(`Remote browser popup cleanup for ${getConnectActorLabel(request)}: ${message}`).catch(() => {});
+  });
+
+  const game = getRedeemGame(request.game);
+  const loginUrl = game.loginUrl || game.redeemUrl;
+  await page.goto(loginUrl, {
+    waitUntil: 'domcontentloaded',
+    timeout: 60_000,
+  });
+  await page.waitForTimeout(1_000).catch(() => {});
+
+  remoteBrowserSessions.set(request.token, session);
+  return session;
+}
+
+async function getOrCreateRemoteBrowserSession(request) {
+  await cleanupExpiredRemoteBrowserSessions();
+  const existing = remoteBrowserSessions.get(request.token);
+  if (existing) {
+    return touchRemoteBrowserSession(existing);
+  }
+
+  return createRemoteBrowserSession(request);
+}
+
+function renderRemoteConnectPage({ request }) {
+  const gameLabels = (request.games || [request.game]).map((gameKey) => {
+    try {
+      return getRedeemGame(gameKey).label;
+    } catch {
+      return gameKey;
+    }
+  });
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Remote Browser Connect</title>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; background: #0f1720; color: #edf2f7; }
+    .wrap { width: min(1400px, calc(100vw - 24px)); margin: 12px auto 24px; display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr) 320px; }
+    .panel, .sidebar { background: #17202b; border: 1px solid #273446; border-radius: 18px; box-shadow: 0 12px 40px rgba(0,0,0,.24); }
+    .panel { padding: 14px; }
+    .sidebar { padding: 16px; }
+    h1 { margin: 0 0 8px; font-size: 24px; }
+    h2 { margin: 0 0 10px; font-size: 18px; }
+    p, li, .meta, .status { color: #b7c1d1; line-height: 1.45; }
+    .meta strong { color: #fff; }
+    .viewport-shell { position: relative; background: #0b1118; border-radius: 14px; overflow: hidden; min-height: 720px; display: grid; place-items: center; }
+    .viewport-shell img { width: 100%; height: auto; display: block; cursor: crosshair; user-select: none; }
+    .placeholder { padding: 28px; text-align: center; }
+    .grid { display: grid; gap: 10px; }
+    button, input { width: 100%; box-sizing: border-box; border-radius: 12px; border: 1px solid #334155; background: #0f1724; color: #edf2f7; padding: 11px 12px; }
+    button { background: #374151; cursor: pointer; font-weight: 700; }
+    button.primary { background: #4f46e5; border-color: #4f46e5; }
+    button.success { background: #166534; border-color: #166534; }
+    button:disabled { opacity: .6; cursor: wait; }
+    .row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .row3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+    .small { font-size: 13px; }
+    .status { min-height: 40px; white-space: pre-wrap; }
+    code { color: #dbe7ff; }
+    @media (max-width: 1080px) {
+      .wrap { grid-template-columns: 1fr; }
+      .viewport-shell { min-height: 400px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <section class="panel">
+      <h1>Remote Browser Connect</h1>
+      <p>Open the official HoYoLab page in the remote browser, complete login and captcha manually, then save the session.</p>
+      <div class="meta">
+        <div><strong>User:</strong> ${escapeHtml(request.userTag)}</div>
+        <div><strong>Games:</strong> ${escapeHtml(gameLabels.join(', '))}</div>
+        <div><strong>Server:</strong> ${escapeHtml(request.server || 'Not set')}</div>
+      </div>
+      <div class="viewport-shell" id="viewport-shell">
+        <div class="placeholder" id="placeholder">Press <strong>Start remote browser session</strong> to launch the browser.</div>
+        <img id="viewport" alt="Remote browser viewport" hidden />
+      </div>
+    </section>
+    <aside class="sidebar">
+      <h2>Controls</h2>
+      <div class="grid">
+        <button class="primary" id="start-btn" type="button">Start remote browser session</button>
+        <button id="refresh-btn" type="button">Refresh screenshot</button>
+        <div class="row">
+          <button id="back-btn" type="button">Back</button>
+          <button id="reload-btn" type="button">Reload</button>
+        </div>
+        <div class="row3">
+          <button id="tab-btn" type="button">Tab</button>
+          <button id="enter-btn" type="button">Enter</button>
+          <button id="backspace-btn" type="button">Backspace</button>
+        </div>
+        <label class="small">Type text into the focused field
+          <input id="type-input" type="text" autocomplete="off" />
+        </label>
+        <button id="type-btn" type="button">Type text</button>
+        <button class="success" id="save-btn" type="button">Save session</button>
+        <div class="status" id="status">Waiting to start.</div>
+        <div class="small">Tip: click inside the screenshot to focus fields or captcha widgets before typing.</div>
+      </div>
+    </aside>
+  </div>
+  <script>
+    const token = ${JSON.stringify(request.token)};
+    const viewport = document.getElementById('viewport');
+    const placeholder = document.getElementById('placeholder');
+    const statusNode = document.getElementById('status');
+    const typeInput = document.getElementById('type-input');
+    let viewportSize = { width: 1280, height: 900 };
+    let pollTimer = null;
+
+    function setStatus(message) {
+      statusNode.textContent = message;
+    }
+
+    async function api(path, options = {}) {
+      const response = await fetch(path, {
+        method: options.method || 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(options.headers || {}),
+        },
+        body: options.body ? JSON.stringify(options.body) : undefined,
+      });
+
+      const contentType = response.headers.get('content-type') || '';
+      const payload = contentType.includes('application/json')
+        ? await response.json()
+        : { error: await response.text() };
+
+      if (!response.ok) {
+        throw new Error(payload.error || 'Request failed.');
+      }
+
+      return payload;
+    }
+
+    async function refreshState() {
+      const state = await api('/redeem/remote/' + token + '/state');
+      viewportSize = {
+        width: state.viewport?.width || 1280,
+        height: state.viewport?.height || 900,
+      };
+      if (state.started) {
+        placeholder.hidden = true;
+        viewport.hidden = false;
+        viewport.src = '/redeem/remote/' + token + '/screenshot?ts=' + Date.now();
+      }
+      setStatus('Status: ' + (state.started ? 'active' : 'idle') + '\\nURL: ' + (state.url || 'not loaded') + '\\nTitle: ' + (state.title || 'unknown'));
+    }
+
+    async function startSession() {
+      setStatus('Starting remote browser session...');
+      await api('/redeem/remote/' + token + '/start', { method: 'POST' });
+      await refreshState();
+      if (!pollTimer) {
+        pollTimer = setInterval(() => {
+          refreshState().catch((error) => setStatus(error.message));
+        }, 4000);
+      }
+    }
+
+    async function postAction(action, payload = {}) {
+      await api('/redeem/remote/' + token + '/action', {
+        method: 'POST',
+        body: { action, ...payload },
+      });
+      await refreshState();
+    }
+
+    document.getElementById('start-btn').addEventListener('click', () => {
+      startSession().catch((error) => setStatus(error.message));
+    });
+    document.getElementById('refresh-btn').addEventListener('click', () => {
+      refreshState().catch((error) => setStatus(error.message));
+    });
+    document.getElementById('back-btn').addEventListener('click', () => {
+      postAction('back').catch((error) => setStatus(error.message));
+    });
+    document.getElementById('reload-btn').addEventListener('click', () => {
+      postAction('reload').catch((error) => setStatus(error.message));
+    });
+    document.getElementById('tab-btn').addEventListener('click', () => {
+      postAction('press', { key: 'Tab' }).catch((error) => setStatus(error.message));
+    });
+    document.getElementById('enter-btn').addEventListener('click', () => {
+      postAction('press', { key: 'Enter' }).catch((error) => setStatus(error.message));
+    });
+    document.getElementById('backspace-btn').addEventListener('click', () => {
+      postAction('press', { key: 'Backspace' }).catch((error) => setStatus(error.message));
+    });
+    document.getElementById('type-btn').addEventListener('click', () => {
+      const text = typeInput.value;
+      if (!text) {
+        setStatus('Enter text first.');
+        return;
+      }
+      postAction('type', { text }).then(() => {
+        typeInput.value = '';
+      }).catch((error) => setStatus(error.message));
+    });
+    document.getElementById('save-btn').addEventListener('click', async () => {
+      try {
+        setStatus('Saving session...');
+        const result = await api('/redeem/remote/' + token + '/finalize', { method: 'POST' });
+        setStatus(result.message || 'Session saved.');
+      } catch (error) {
+        setStatus(error.message);
+      }
+    });
+    viewport.addEventListener('click', (event) => {
+      const rect = viewport.getBoundingClientRect();
+      const scaleX = viewportSize.width / rect.width;
+      const scaleY = viewportSize.height / rect.height;
+      const x = Math.round((event.clientX - rect.left) * scaleX);
+      const y = Math.round((event.clientY - rect.top) * scaleY);
+      postAction('click', { x, y }).catch((error) => setStatus(error.message));
+    });
+  </script>
+</body>
+</html>`;
+}
+
 function renderConnectPage({ request, errorMessage = '', successMessage = '' }) {
   const game = getRedeemGame(request.game);
   const gameLabels = (request.games || [request.game]).map((gameKey) => {
@@ -914,8 +1221,199 @@ export function registerRedeemConnectRoutes(app) {
       res.status(500).json({ error: error.message });
     }
   });
+
+  app.get('/redeem/remote/:token', async (req, res) => {
+    const request = await getConnectRequest(req.params.token);
+    if (!request) {
+      res.status(410).send('This remote connect link is invalid or expired.');
+      return;
+    }
+
+    res.send(renderRemoteConnectPage({ request }));
+  });
+
+  app.post('/redeem/remote/:token/start', async (req, res) => {
+    const request = await getConnectRequest(req.params.token);
+    if (!request) {
+      res.status(410).json({ error: 'This remote connect link is invalid or expired.' });
+      return;
+    }
+
+    try {
+      const session = await getOrCreateRemoteBrowserSession(request);
+      const page = getRemoteBrowserPage(session);
+      res.json({
+        ok: true,
+        started: true,
+        url: page?.url?.() || '',
+      });
+    } catch (error) {
+      logToFile(`Remote browser start failed for ${getConnectActorLabel(request)}: ${error.message}`, 'ERROR').catch(() => {});
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.get('/redeem/remote/:token/state', async (req, res) => {
+    const request = await getConnectRequest(req.params.token);
+    if (!request) {
+      res.status(410).json({ error: 'This remote connect link is invalid or expired.' });
+      return;
+    }
+
+    await cleanupExpiredRemoteBrowserSessions();
+    const session = remoteBrowserSessions.get(req.params.token);
+    const page = getRemoteBrowserPage(session);
+    const viewportSize = page?.viewportSize?.() || { width: 1280, height: 900 };
+    res.json({
+      ok: true,
+      started: Boolean(session && page),
+      url: page?.url?.() || '',
+      title: await page?.title?.().catch(() => '') || '',
+      viewport: viewportSize,
+      status: request.status,
+    });
+  });
+
+  app.get('/redeem/remote/:token/screenshot', async (req, res) => {
+    const request = await getConnectRequest(req.params.token);
+    if (!request) {
+      res.status(410).send('This remote connect link is invalid or expired.');
+      return;
+    }
+
+    const session = remoteBrowserSessions.get(req.params.token);
+    const page = getRemoteBrowserPage(session);
+    if (!page) {
+      res.status(409).send('Remote browser session has not started yet.');
+      return;
+    }
+
+    try {
+      touchRemoteBrowserSession(session);
+      const screenshot = await page.screenshot({ type: 'png' });
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(screenshot);
+    } catch (error) {
+      res.status(500).send(error.message);
+    }
+  });
+
+  app.post('/redeem/remote/:token/action', async (req, res) => {
+    const request = await getConnectRequest(req.params.token);
+    if (!request) {
+      res.status(410).json({ error: 'This remote connect link is invalid or expired.' });
+      return;
+    }
+
+    const session = remoteBrowserSessions.get(req.params.token);
+    const page = getRemoteBrowserPage(session);
+    if (!page) {
+      res.status(409).json({ error: 'Remote browser session has not started yet.' });
+      return;
+    }
+
+    const action = String(req.body?.action || '').trim().toLowerCase();
+
+    try {
+      touchRemoteBrowserSession(session);
+      switch (action) {
+        case 'click':
+          await page.mouse.click(Number(req.body?.x || 0), Number(req.body?.y || 0));
+          break;
+        case 'type':
+          await page.keyboard.type(String(req.body?.text || ''));
+          break;
+        case 'press':
+          await page.keyboard.press(String(req.body?.key || ''));
+          break;
+        case 'reload':
+          await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 }).catch(() => {});
+          break;
+        case 'back':
+          await page.goBack({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+          break;
+        default:
+          res.status(400).json({ error: 'Unsupported action.' });
+          return;
+      }
+
+      res.json({
+        ok: true,
+        url: page.url(),
+      });
+    } catch (error) {
+      session.lastError = error.message;
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.post('/redeem/remote/:token/finalize', async (req, res) => {
+    const request = await getConnectRequest(req.params.token);
+    if (!request) {
+      res.status(410).json({ error: 'This remote connect link is invalid or expired.' });
+      return;
+    }
+
+    const session = remoteBrowserSessions.get(req.params.token);
+    const page = getRemoteBrowserPage(session);
+    if (!session || !page) {
+      res.status(409).json({ error: 'Remote browser session has not started yet.' });
+      return;
+    }
+
+    await mutateConnectRequest(req.params.token, (draft) => {
+      draft.status = 'processing';
+    });
+
+    try {
+      const storageState = await hydrateAccountSession({
+        context: session.context,
+        page,
+        games: request.games,
+        onStep: (message) => {
+          logToFile(`Remote browser hydration for ${getConnectActorLabel(request)}: ${message}`).catch(() => {});
+        },
+      });
+
+      if (!hasHoYoLabCookies(storageState)) {
+        throw new Error('HoYoLab cookies were not found in the remote browser session yet.');
+      }
+
+      await upsertRedeemerAccount({
+        accountId: request.accountId,
+        ownerUserId: request.validationAccount ? '' : request.userId,
+        ownerUserTag: request.validationAccount ? '' : request.userTag,
+        label: request.accountAlias,
+        games: request.games,
+        server: request.server,
+        storageState,
+      });
+
+      await mutateConnectRequest(req.params.token, (draft) => {
+        draft.usedAt = nowMs();
+        draft.status = 'completed';
+      });
+      await closeRemoteBrowserSession(req.params.token);
+      logToFile(`Remote browser connect completed for ${getConnectActorLabel(request)}: ${request.accountAlias} (${request.games.join(',')})`).catch(() => {});
+      res.json({
+        ok: true,
+        message: 'Session saved successfully. You can close this page and return to Discord.',
+      });
+    } catch (error) {
+      await mutateConnectRequest(req.params.token, (draft) => {
+        draft.status = 'pending';
+      });
+      logToFile(`Remote browser connect failed for ${getConnectActorLabel(request)}: ${error.message}`, 'ERROR').catch(() => {});
+      res.status(500).json({ error: error.message });
+    }
+  });
 }
 
 export function buildRedeemConnectUrl(token) {
   return `${webConfig.publicBaseUrl.replace(/\/+$/u, '')}/redeem/connect/${token}`;
+}
+
+export function buildRedeemRemoteConnectUrl(token) {
+  return `${webConfig.publicBaseUrl.replace(/\/+$/u, '')}/redeem/remote/${token}`;
 }
