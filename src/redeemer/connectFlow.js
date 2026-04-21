@@ -675,6 +675,32 @@ function getRemoteBrowserPage(session) {
   return session.page;
 }
 
+async function getFocusedFieldMeta(page) {
+  try {
+    return await page.evaluate(() => {
+      const active = document.activeElement;
+      if (!active) {
+        return { editable: false, type: '' };
+      }
+
+      const tagName = String(active.tagName || '').toLowerCase();
+      const inputType = String(active.getAttribute?.('type') || active.type || '').toLowerCase();
+      const isEditable = tagName === 'textarea'
+        || tagName === 'select'
+        || tagName === 'input'
+        || Boolean(active.isContentEditable);
+
+      return {
+        editable: isEditable,
+        tagName,
+        type: inputType || (active.isContentEditable ? 'text' : ''),
+      };
+    });
+  } catch {
+    return { editable: false, type: '' };
+  }
+}
+
 async function closeRemoteBrowserSession(token) {
   const session = remoteBrowserSessions.get(token);
   if (!session) {
@@ -781,6 +807,9 @@ function renderRemoteConnectPage({ request }) {
     h2 { margin: 0 0 10px; font-size: 18px; }
     p, li, .meta, .status { color: #b7c1d1; line-height: 1.45; }
     .meta strong { color: #fff; }
+    .panel-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+    .panel-header h1 { margin: 0; }
+    .save-inline { width: auto; min-width: 200px; }
     .viewport-shell { position: relative; background: #0b1118; border-radius: 14px; overflow: hidden; min-height: 720px; display: grid; place-items: center; }
     .viewport-shell img { width: 100%; height: auto; display: block; cursor: crosshair; user-select: none; touch-action: none; }
     .placeholder { padding: 28px; text-align: center; }
@@ -795,16 +824,27 @@ function renderRemoteConnectPage({ request }) {
     .small { font-size: 13px; }
     .status { min-height: 40px; white-space: pre-wrap; }
     code { color: #dbe7ff; }
+    .input-modal[hidden] { display: none; }
+    .input-modal { position: absolute; inset: 0; background: rgba(3, 7, 18, .72); display: grid; place-items: center; padding: 18px; }
+    .input-card { width: min(420px, calc(100% - 24px)); background: #111827; border: 1px solid #334155; border-radius: 16px; box-shadow: 0 20px 48px rgba(0,0,0,.35); padding: 16px; display: grid; gap: 12px; }
+    .input-card h3 { margin: 0; font-size: 18px; }
+    .input-card p { margin: 0; font-size: 14px; }
+    .input-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     @media (max-width: 1080px) {
       .wrap { grid-template-columns: 1fr; }
       .viewport-shell { min-height: 400px; }
+      .panel-header { align-items: stretch; flex-direction: column; }
+      .save-inline { width: 100%; min-width: 0; }
     }
   </style>
 </head>
 <body>
   <div class="wrap">
     <section class="panel">
-      <h1>Remote Browser Connect</h1>
+      <div class="panel-header">
+        <h1>Remote Browser Connect</h1>
+        <button class="success save-inline" id="save-btn" type="button">Save session</button>
+      </div>
       <p>Open the official HoYoLab page in the remote browser, complete login and captcha manually, then save the session.</p>
       <div class="meta">
         <div><strong>User:</strong> ${escapeHtml(request.userTag)}</div>
@@ -814,6 +854,19 @@ function renderRemoteConnectPage({ request }) {
       <div class="viewport-shell" id="viewport-shell">
         <div class="placeholder" id="placeholder">Press <strong>Start remote browser session</strong> to launch the browser.</div>
         <img id="viewport" alt="Remote browser viewport" hidden />
+        <div class="input-modal" id="input-modal" hidden>
+          <div class="input-card">
+            <div>
+              <h3 id="input-modal-title">Enter text</h3>
+              <p id="input-modal-hint">Type into the focused field in the remote browser.</p>
+            </div>
+            <input id="modal-input" type="text" autocomplete="off" />
+            <div class="input-actions">
+              <button id="modal-cancel-btn" type="button">Cancel</button>
+              <button class="primary" id="modal-submit-btn" type="button">Send text</button>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
     <aside class="sidebar">
@@ -834,13 +887,8 @@ function renderRemoteConnectPage({ request }) {
           <button id="enter-btn" type="button">Enter</button>
           <button id="backspace-btn" type="button">Backspace</button>
         </div>
-        <label class="small">Type text into the focused field
-          <input id="type-input" type="text" autocomplete="off" />
-        </label>
-        <button id="type-btn" type="button">Type text</button>
-        <button class="success" id="save-btn" type="button">Save session</button>
         <div class="status" id="status">Waiting to start.</div>
-        <div class="small">Tip: click to focus fields, drag on the screenshot for slider captcha, then click Save session.</div>
+        <div class="small">Tip: click an input field to open a text popup, drag on the screenshot for slider captcha, then click Save session.</div>
       </div>
     </aside>
   </div>
@@ -849,14 +897,41 @@ function renderRemoteConnectPage({ request }) {
     const viewport = document.getElementById('viewport');
     const placeholder = document.getElementById('placeholder');
     const statusNode = document.getElementById('status');
-    const typeInput = document.getElementById('type-input');
+    const inputModal = document.getElementById('input-modal');
+    const modalInput = document.getElementById('modal-input');
+    const modalTitle = document.getElementById('input-modal-title');
+    const modalHint = document.getElementById('input-modal-hint');
     let viewportSize = { width: 1280, height: 900 };
     let pollTimer = null;
     let refreshInFlight = false;
     let pointerStart = null;
+    let suppressViewportClick = false;
+    let pendingFieldType = 'text';
 
     function setStatus(message) {
       statusNode.textContent = message;
+    }
+
+    function hideInputModal() {
+      inputModal.hidden = true;
+      modalInput.value = '';
+      modalInput.type = 'text';
+      pendingFieldType = 'text';
+    }
+
+    function showInputModal(fieldInfo = {}) {
+      pendingFieldType = fieldInfo.type === 'password' ? 'password' : 'text';
+      modalTitle.textContent = pendingFieldType === 'password' ? 'Enter password' : 'Enter text';
+      modalHint.textContent = pendingFieldType === 'password'
+        ? 'Your input is hidden locally and sent to the focused password field.'
+        : 'The text will be typed into the currently focused field in the remote browser.';
+      modalInput.type = pendingFieldType;
+      modalInput.value = '';
+      inputModal.hidden = false;
+      window.setTimeout(() => {
+        modalInput.focus();
+        modalInput.select();
+      }, 0);
     }
 
     async function api(path, options = {}) {
@@ -916,11 +991,15 @@ function renderRemoteConnectPage({ request }) {
     }
 
     async function postAction(action, payload = {}) {
-      await api('/redeem/remote/' + token + '/action', {
+      return api('/redeem/remote/' + token + '/action', {
         method: 'POST',
         body: { action, ...payload },
       });
-      await refreshState();
+    }
+
+    function runAction(action, payload = {}) {
+      return postAction(action, payload)
+        .then((result) => refreshState().then(() => result));
     }
 
     document.getElementById('start-btn').addEventListener('click', () => {
@@ -930,35 +1009,53 @@ function renderRemoteConnectPage({ request }) {
       refreshState().catch((error) => setStatus(error.message));
     });
     document.getElementById('back-btn').addEventListener('click', () => {
-      postAction('back').catch((error) => setStatus(error.message));
+      runAction('back').catch((error) => setStatus(error.message));
     });
     document.getElementById('reload-btn').addEventListener('click', () => {
-      postAction('reload').catch((error) => setStatus(error.message));
+      runAction('reload').catch((error) => setStatus(error.message));
     });
     document.getElementById('scroll-up-btn').addEventListener('click', () => {
-      postAction('wheel', { deltaY: -700 }).catch((error) => setStatus(error.message));
+      runAction('wheel', { deltaY: -700 }).catch((error) => setStatus(error.message));
     });
     document.getElementById('scroll-down-btn').addEventListener('click', () => {
-      postAction('wheel', { deltaY: 700 }).catch((error) => setStatus(error.message));
+      runAction('wheel', { deltaY: 700 }).catch((error) => setStatus(error.message));
     });
     document.getElementById('tab-btn').addEventListener('click', () => {
-      postAction('press', { key: 'Tab' }).catch((error) => setStatus(error.message));
+      runAction('press', { key: 'Tab' }).catch((error) => setStatus(error.message));
     });
     document.getElementById('enter-btn').addEventListener('click', () => {
-      postAction('press', { key: 'Enter' }).catch((error) => setStatus(error.message));
+      runAction('press', { key: 'Enter' }).catch((error) => setStatus(error.message));
     });
     document.getElementById('backspace-btn').addEventListener('click', () => {
-      postAction('press', { key: 'Backspace' }).catch((error) => setStatus(error.message));
+      runAction('press', { key: 'Backspace' }).catch((error) => setStatus(error.message));
     });
-    document.getElementById('type-btn').addEventListener('click', () => {
-      const text = typeInput.value;
+    document.getElementById('modal-cancel-btn').addEventListener('click', () => {
+      hideInputModal();
+    });
+    document.getElementById('modal-submit-btn').addEventListener('click', () => {
+      const text = modalInput.value;
       if (!text) {
         setStatus('Enter text first.');
         return;
       }
-      postAction('type', { text }).then(() => {
-        typeInput.value = '';
+      runAction('type', { text }).then(() => {
+        hideInputModal();
       }).catch((error) => setStatus(error.message));
+    });
+    modalInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        hideInputModal();
+        return;
+      }
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        document.getElementById('modal-submit-btn').click();
+      }
+    });
+    inputModal.addEventListener('click', (event) => {
+      if (event.target === inputModal) {
+        hideInputModal();
+      }
     });
     document.getElementById('save-btn').addEventListener('click', async () => {
       try {
@@ -970,6 +1067,10 @@ function renderRemoteConnectPage({ request }) {
       }
     });
     viewport.addEventListener('click', (event) => {
+      if (suppressViewportClick) {
+        suppressViewportClick = false;
+        return;
+      }
       if (pointerStart) {
         return;
       }
@@ -978,7 +1079,14 @@ function renderRemoteConnectPage({ request }) {
       const scaleY = viewportSize.height / rect.height;
       const x = Math.round((event.clientX - rect.left) * scaleX);
       const y = Math.round((event.clientY - rect.top) * scaleY);
-      postAction('click', { x, y }).catch((error) => setStatus(error.message));
+      postAction('click', { x, y }).then((result) => {
+        if (result?.focusedField?.editable) {
+          showInputModal(result.focusedField);
+        } else {
+          hideInputModal();
+        }
+        return refreshState();
+      }).catch((error) => setStatus(error.message));
     });
     viewport.addEventListener('pointerdown', (event) => {
       const rect = viewport.getBoundingClientRect();
@@ -1006,7 +1114,8 @@ function renderRemoteConnectPage({ request }) {
         return;
       }
 
-      postAction('drag', {
+      suppressViewportClick = true;
+      runAction('drag', {
         startX: start.x,
         startY: start.y,
         endX,
@@ -1380,9 +1489,11 @@ export function registerRedeemConnectRoutes(app) {
 
     try {
       touchRemoteBrowserSession(session);
+      let focusedField = { editable: false, type: '' };
       switch (action) {
         case 'click':
           await page.mouse.click(Number(req.body?.x || 0), Number(req.body?.y || 0));
+          focusedField = await getFocusedFieldMeta(page);
           break;
         case 'type':
           await page.keyboard.type(String(req.body?.text || ''));
@@ -1420,6 +1531,7 @@ export function registerRedeemConnectRoutes(app) {
       res.json({
         ok: true,
         url: page.url(),
+        focusedField,
       });
     } catch (error) {
       session.lastError = error.message;
