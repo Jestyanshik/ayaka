@@ -782,7 +782,7 @@ function renderRemoteConnectPage({ request }) {
     p, li, .meta, .status { color: #b7c1d1; line-height: 1.45; }
     .meta strong { color: #fff; }
     .viewport-shell { position: relative; background: #0b1118; border-radius: 14px; overflow: hidden; min-height: 720px; display: grid; place-items: center; }
-    .viewport-shell img { width: 100%; height: auto; display: block; cursor: crosshair; user-select: none; }
+    .viewport-shell img { width: 100%; height: auto; display: block; cursor: crosshair; user-select: none; touch-action: none; }
     .placeholder { padding: 28px; text-align: center; }
     .grid { display: grid; gap: 10px; }
     button, input { width: 100%; box-sizing: border-box; border-radius: 12px; border: 1px solid #334155; background: #0f1724; color: #edf2f7; padding: 11px 12px; }
@@ -825,6 +825,10 @@ function renderRemoteConnectPage({ request }) {
           <button id="back-btn" type="button">Back</button>
           <button id="reload-btn" type="button">Reload</button>
         </div>
+        <div class="row">
+          <button id="scroll-up-btn" type="button">Scroll up</button>
+          <button id="scroll-down-btn" type="button">Scroll down</button>
+        </div>
         <div class="row3">
           <button id="tab-btn" type="button">Tab</button>
           <button id="enter-btn" type="button">Enter</button>
@@ -836,7 +840,7 @@ function renderRemoteConnectPage({ request }) {
         <button id="type-btn" type="button">Type text</button>
         <button class="success" id="save-btn" type="button">Save session</button>
         <div class="status" id="status">Waiting to start.</div>
-        <div class="small">Tip: click inside the screenshot to focus fields or captcha widgets before typing.</div>
+        <div class="small">Tip: click to focus fields, drag on the screenshot for slider captcha, then click Save session.</div>
       </div>
     </aside>
   </div>
@@ -848,6 +852,8 @@ function renderRemoteConnectPage({ request }) {
     const typeInput = document.getElementById('type-input');
     let viewportSize = { width: 1280, height: 900 };
     let pollTimer = null;
+    let refreshInFlight = false;
+    let pointerStart = null;
 
     function setStatus(message) {
       statusNode.textContent = message;
@@ -876,17 +882,26 @@ function renderRemoteConnectPage({ request }) {
     }
 
     async function refreshState() {
-      const state = await api('/redeem/remote/' + token + '/state');
-      viewportSize = {
-        width: state.viewport?.width || 1280,
-        height: state.viewport?.height || 900,
-      };
-      if (state.started) {
-        placeholder.hidden = true;
-        viewport.hidden = false;
-        viewport.src = '/redeem/remote/' + token + '/screenshot?ts=' + Date.now();
+      if (refreshInFlight) {
+        return;
       }
-      setStatus('Status: ' + (state.started ? 'active' : 'idle') + '\\nURL: ' + (state.url || 'not loaded') + '\\nTitle: ' + (state.title || 'unknown'));
+
+      refreshInFlight = true;
+      const state = await api('/redeem/remote/' + token + '/state');
+      try {
+        viewportSize = {
+          width: state.viewport?.width || 1280,
+          height: state.viewport?.height || 900,
+        };
+        if (state.started) {
+          placeholder.hidden = true;
+          viewport.hidden = false;
+          viewport.src = '/redeem/remote/' + token + '/screenshot?ts=' + Date.now();
+        }
+        setStatus('Status: ' + (state.started ? 'active' : 'idle') + '\\nURL: ' + (state.url || 'not loaded') + '\\nTitle: ' + (state.title || 'unknown'));
+      } finally {
+        refreshInFlight = false;
+      }
     }
 
     async function startSession() {
@@ -896,7 +911,7 @@ function renderRemoteConnectPage({ request }) {
       if (!pollTimer) {
         pollTimer = setInterval(() => {
           refreshState().catch((error) => setStatus(error.message));
-        }, 4000);
+        }, 1500);
       }
     }
 
@@ -919,6 +934,12 @@ function renderRemoteConnectPage({ request }) {
     });
     document.getElementById('reload-btn').addEventListener('click', () => {
       postAction('reload').catch((error) => setStatus(error.message));
+    });
+    document.getElementById('scroll-up-btn').addEventListener('click', () => {
+      postAction('wheel', { deltaY: -700 }).catch((error) => setStatus(error.message));
+    });
+    document.getElementById('scroll-down-btn').addEventListener('click', () => {
+      postAction('wheel', { deltaY: 700 }).catch((error) => setStatus(error.message));
     });
     document.getElementById('tab-btn').addEventListener('click', () => {
       postAction('press', { key: 'Tab' }).catch((error) => setStatus(error.message));
@@ -949,12 +970,51 @@ function renderRemoteConnectPage({ request }) {
       }
     });
     viewport.addEventListener('click', (event) => {
+      if (pointerStart) {
+        return;
+      }
       const rect = viewport.getBoundingClientRect();
       const scaleX = viewportSize.width / rect.width;
       const scaleY = viewportSize.height / rect.height;
       const x = Math.round((event.clientX - rect.left) * scaleX);
       const y = Math.round((event.clientY - rect.top) * scaleY);
       postAction('click', { x, y }).catch((error) => setStatus(error.message));
+    });
+    viewport.addEventListener('pointerdown', (event) => {
+      const rect = viewport.getBoundingClientRect();
+      const scaleX = viewportSize.width / rect.width;
+      const scaleY = viewportSize.height / rect.height;
+      pointerStart = {
+        x: Math.round((event.clientX - rect.left) * scaleX),
+        y: Math.round((event.clientY - rect.top) * scaleY),
+      };
+      viewport.setPointerCapture(event.pointerId);
+    });
+    viewport.addEventListener('pointerup', (event) => {
+      if (!pointerStart) {
+        return;
+      }
+      const rect = viewport.getBoundingClientRect();
+      const scaleX = viewportSize.width / rect.width;
+      const scaleY = viewportSize.height / rect.height;
+      const endX = Math.round((event.clientX - rect.left) * scaleX);
+      const endY = Math.round((event.clientY - rect.top) * scaleY);
+      const start = pointerStart;
+      pointerStart = null;
+
+      if (Math.abs(endX - start.x) < 12 && Math.abs(endY - start.y) < 12) {
+        return;
+      }
+
+      postAction('drag', {
+        startX: start.x,
+        startY: start.y,
+        endX,
+        endY,
+      }).catch((error) => setStatus(error.message));
+    });
+    viewport.addEventListener('pointercancel', () => {
+      pointerStart = null;
     });
   </script>
 </body>
@@ -1290,8 +1350,11 @@ export function registerRedeemConnectRoutes(app) {
 
     try {
       touchRemoteBrowserSession(session);
-      const screenshot = await page.screenshot({ type: 'png' });
-      res.setHeader('Content-Type', 'image/png');
+      const screenshot = await page.screenshot({
+        type: 'jpeg',
+        quality: 60,
+      });
+      res.setHeader('Content-Type', 'image/jpeg');
       res.setHeader('Cache-Control', 'no-store');
       res.send(screenshot);
     } catch (error) {
@@ -1327,6 +1390,22 @@ export function registerRedeemConnectRoutes(app) {
         case 'press':
           await page.keyboard.press(String(req.body?.key || ''));
           break;
+        case 'wheel':
+          await page.mouse.wheel(0, Number(req.body?.deltaY || 0));
+          break;
+        case 'drag': {
+          const startX = Number(req.body?.startX || 0);
+          const startY = Number(req.body?.startY || 0);
+          const endX = Number(req.body?.endX || 0);
+          const endY = Number(req.body?.endY || 0);
+          const steps = Math.max(12, Math.min(40, Number(req.body?.steps || 24)));
+
+          await page.mouse.move(startX, startY);
+          await page.mouse.down();
+          await page.mouse.move(endX, endY, { steps });
+          await page.mouse.up();
+          break;
+        }
         case 'reload':
           await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 }).catch(() => {});
           break;

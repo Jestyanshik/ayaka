@@ -425,19 +425,19 @@ export async function handleRedeemConnectRemoteInteraction({ interaction }) {
 
   await interaction.editReply({
     content: [
-      `Ссылка для remote-browser подключения аккаунта (${server.label}):`,
+      `Remote browser account connect link (${server.label}):`,
       remoteConnectUrl,
       '',
-      `Игры: ${gameLabels.join(', ')}`,
+      `Games: ${gameLabels.join(', ')}`,
       '',
-      'Как это работает:',
-      '1. Откройте ссылку в браузере.',
-      '2. Нажмите Start remote browser session.',
-      '3. Войдите на официальной странице HoYoLab и вручную пройдите капчу.',
-      '4. Когда авторизация завершится, нажмите Save session.',
+      'How it works:',
+      '1. Open the link in your browser.',
+      '2. Click Start remote browser session.',
+      '3. Sign in on the official HoYoLab page and complete captcha manually.',
+      '4. When login is complete, click Save session.',
       '',
-      'Важно: пароль не сохраняется, бот хранит только зашифрованные cookies сессии.',
-      'Ссылка одноразовая и действует 15 минут.',
+      'Important: the password is not stored. The bot stores only encrypted session cookies.',
+      'The link is single-use and valid for 15 minutes.',
     ].join('\n'),
   });
 }
