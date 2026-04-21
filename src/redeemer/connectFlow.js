@@ -960,6 +960,7 @@ function renderRemoteConnectPage({ request }) {
   </div>
   <script>
     const token = ${JSON.stringify(request.token)};
+    const dragThresholdPx = ${JSON.stringify(REMOTE_DRAG_THRESHOLD_PX)};
     const viewport = document.getElementById('viewport');
     const placeholder = document.getElementById('placeholder');
     const statusNode = document.getElementById('status');
@@ -1237,8 +1238,8 @@ function renderRemoteConnectPage({ request }) {
       };
 
       if (
-        Math.abs(pointerLast.x - pointerStart.x) < REMOTE_DRAG_THRESHOLD_PX
-        && Math.abs(pointerLast.y - pointerStart.y) < REMOTE_DRAG_THRESHOLD_PX
+        Math.abs(pointerLast.x - pointerStart.x) < dragThresholdPx
+        && Math.abs(pointerLast.y - pointerStart.y) < dragThresholdPx
       ) {
         return;
       }
@@ -1264,8 +1265,8 @@ function renderRemoteConnectPage({ request }) {
 
       if (
         !wasDragging
-        && Math.abs(endX - start.x) < REMOTE_DRAG_THRESHOLD_PX
-        && Math.abs(endY - start.y) < REMOTE_DRAG_THRESHOLD_PX
+        && Math.abs(endX - start.x) < dragThresholdPx
+        && Math.abs(endY - start.y) < dragThresholdPx
       ) {
         handleViewportTap(endX, endY).catch((error) => setStatus(error.message));
         return;
