@@ -831,6 +831,8 @@ function renderRemoteConnectPage({ request }) {
     .input-card { width: min(420px, calc(100% - 24px)); background: #111827; border: 1px solid #334155; border-radius: 16px; box-shadow: 0 20px 48px rgba(0,0,0,.35); padding: 16px; display: grid; gap: 12px; }
     .input-card h3 { margin: 0; font-size: 18px; }
     .input-card p { margin: 0; font-size: 14px; }
+    .input-mode { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .input-mode button.active { background: #4f46e5; border-color: #4f46e5; }
     .input-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     @media (max-width: 1080px) {
       .wrap { grid-template-columns: 1fr; }
@@ -861,6 +863,10 @@ function renderRemoteConnectPage({ request }) {
             <div>
               <h3 id="input-modal-title">Ввод текста</h3>
               <p id="input-modal-hint">Введи текст в выбранное поле удалённого браузера.</p>
+            </div>
+            <div class="input-mode">
+              <button class="active" id="modal-text-btn" type="button">Текст</button>
+              <button id="modal-password-btn" type="button">Пароль</button>
             </div>
             <input id="modal-input" type="text" autocomplete="off" />
             <div class="input-actions">
@@ -922,6 +928,8 @@ function renderRemoteConnectPage({ request }) {
     const modalInput = document.getElementById('modal-input');
     const modalTitle = document.getElementById('input-modal-title');
     const modalHint = document.getElementById('input-modal-hint');
+    const modalTextBtn = document.getElementById('modal-text-btn');
+    const modalPasswordBtn = document.getElementById('modal-password-btn');
     let viewportSize = { width: 1280, height: 900 };
     let pollTimer = null;
     let refreshInFlight = false;
@@ -935,17 +943,22 @@ function renderRemoteConnectPage({ request }) {
     function hideInputModal() {
       inputModal.hidden = true;
       modalInput.value = '';
-      modalInput.type = 'text';
-      pendingFieldType = 'text';
+      setInputMode('text');
     }
 
-    function showInputModal(fieldInfo = {}) {
-      pendingFieldType = fieldInfo.type === 'password' ? 'password' : 'text';
+    function setInputMode(mode) {
+      pendingFieldType = mode === 'password' ? 'password' : 'text';
       modalTitle.textContent = pendingFieldType === 'password' ? 'Ввод пароля' : 'Ввод текста';
       modalHint.textContent = pendingFieldType === 'password'
         ? 'Ввод скрыт звёздочками и будет отправлен в выбранное поле пароля.'
         : 'Текст будет введён в текущее активное поле удалённого браузера.';
       modalInput.type = pendingFieldType;
+      modalTextBtn.classList.toggle('active', pendingFieldType === 'text');
+      modalPasswordBtn.classList.toggle('active', pendingFieldType === 'password');
+    }
+
+    function showInputModal(fieldInfo = {}) {
+      setInputMode(fieldInfo.type === 'password' ? 'password' : pendingFieldType);
       modalInput.value = '';
       inputModal.hidden = false;
       window.setTimeout(() => {
@@ -1024,11 +1037,7 @@ function renderRemoteConnectPage({ request }) {
 
     function handleViewportTap(x, y) {
       return postAction('click', { x, y }).then((result) => {
-        if (result?.focusedField?.editable) {
-          showInputModal(result.focusedField);
-        } else {
-          hideInputModal();
-        }
+        showInputModal(result?.focusedField || {});
         return refreshState();
       });
     }
@@ -1062,6 +1071,14 @@ function renderRemoteConnectPage({ request }) {
     });
     document.getElementById('modal-cancel-btn').addEventListener('click', () => {
       hideInputModal();
+    });
+    modalTextBtn.addEventListener('click', () => {
+      setInputMode('text');
+      modalInput.focus();
+    });
+    modalPasswordBtn.addEventListener('click', () => {
+      setInputMode('password');
+      modalInput.focus();
     });
     document.getElementById('modal-submit-btn').addEventListener('click', () => {
       const text = modalInput.value;
