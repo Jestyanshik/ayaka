@@ -980,6 +980,7 @@ function renderRemoteConnectPage({ request }) {
     let dragMoveInFlight = null;
     let pendingDragPoint = null;
     let pendingFieldType = 'text';
+    let ignoreNextViewportClick = false;
 
     function setStatus(message) {
       statusNode.textContent = message;
@@ -1268,6 +1269,7 @@ function renderRemoteConnectPage({ request }) {
         && Math.abs(endX - start.x) < dragThresholdPx
         && Math.abs(endY - start.y) < dragThresholdPx
       ) {
+        ignoreNextViewportClick = true;
         handleViewportTap(endX, endY).catch((error) => setStatus(error.message));
         return;
       }
@@ -1295,12 +1297,29 @@ function renderRemoteConnectPage({ request }) {
         pendingDragPoint = null;
       });
     });
+    viewport.addEventListener('click', (event) => {
+      if (ignoreNextViewportClick) {
+        ignoreNextViewportClick = false;
+        return;
+      }
+      if (pointerStart || dragGestureActive || dragStartInFlight) {
+        return;
+      }
+
+      const rect = viewport.getBoundingClientRect();
+      const scaleX = viewportSize.width / rect.width;
+      const scaleY = viewportSize.height / rect.height;
+      const x = Math.round((event.clientX - rect.left) * scaleX);
+      const y = Math.round((event.clientY - rect.top) * scaleY);
+      handleViewportTap(x, y).catch((error) => setStatus(error.message));
+    });
     viewport.addEventListener('pointercancel', () => {
       pointerStart = null;
       pointerLast = null;
       dragGestureActive = false;
       dragStartInFlight = null;
       pendingDragPoint = null;
+      ignoreNextViewportClick = false;
     });
   </script>
 </body>
