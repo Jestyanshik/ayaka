@@ -20,6 +20,7 @@ let connectRequestsLoaded = false;
 let connectRequestsWriteQueue = Promise.resolve();
 const BLANK_POPUP_CLOSE_DELAY_MS = 1500;
 const REMOTE_BROWSER_IDLE_TTL_MS = 10 * 60 * 1000;
+const REMOTE_DRAG_THRESHOLD_PX = 24;
 
 function nowMs() {
   return Date.now();
@@ -917,6 +918,7 @@ function renderRemoteConnectPage({ request }) {
       <div class="grid">
         <button class="primary" id="start-btn" type="button">Запустить удалённый браузер</button>
         <button id="refresh-btn" type="button">Обновить экран</button>
+        <button id="open-input-btn" type="button">Открыть окно ввода</button>
         <div class="row">
           <button id="back-btn" type="button">Назад</button>
           <button id="reload-btn" type="button">Перезагрузить</button>
@@ -935,8 +937,9 @@ function renderRemoteConnectPage({ request }) {
           <ol class="tips">
             <li>Нажми <strong>Запустить удалённый браузер</strong>.</li>
             <li>Если открылся экран наград, нажми на область вроде <strong>Day 1</strong> или на кнопку входа, чтобы появилось окно авторизации.</li>
-            <li>Нажми на поле логина или пароля прямо на скриншоте. После клика откроется окно ввода.</li>
-            <li>Для пароля поле ввода откроется со звёздочками, пароль на странице не показывается.</li>
+            <li>Нажми на поле логина или пароля на скриншоте, чтобы поставить курсор в нужное место.</li>
+            <li>После этого нажми <strong>Открыть окно ввода</strong> и введи текст в появившемся окне.</li>
+            <li>Если вводишь пароль, переключи режим окна на <strong>Пароль</strong>, чтобы текст скрывался звёздочками.</li>
             <li>Если появилась слайдер-капча, зажми ползунок на скриншоте и протяни его вправо.</li>
             <li>После успешного входа нажми <strong>Сохранить сессию</strong>.</li>
           </ol>
@@ -944,7 +947,8 @@ function renderRemoteConnectPage({ request }) {
         <div class="small">
           <strong>Подсказки:</strong>
           <ul class="tips">
-            <li>Если после клика ничего не произошло, попробуй ещё раз и затем нажми <strong>Обновить экран</strong>.</li>
+            <li>Окно ввода можно открыть в любой момент кнопкой <strong>Открыть окно ввода</strong>, даже если popup после клика не появился сам.</li>
+            <li>Если после клика курсор, похоже, не попал в поле, попробуй нажать точнее и затем открой окно ввода вручную.</li>
             <li>Кнопки <strong>Tab</strong>, <strong>Enter</strong> и <strong>Backspace</strong> помогают, если элементы на странице плохо ловят клик.</li>
             <li>Если окно авторизации не помещается, используй прокрутку.</li>
             <li>Сохранять сессию нужно только после того, как видно, что ты уже вошёл в HoYoLab.</li>
@@ -1139,6 +1143,9 @@ function renderRemoteConnectPage({ request }) {
     document.getElementById('refresh-btn').addEventListener('click', () => {
       refreshState().catch((error) => setStatus(error.message));
     });
+    document.getElementById('open-input-btn').addEventListener('click', () => {
+      showInputModal({ type: pendingFieldType });
+    });
     document.getElementById('back-btn').addEventListener('click', () => {
       runAction('back').catch((error) => setStatus(error.message));
     });
@@ -1229,7 +1236,10 @@ function renderRemoteConnectPage({ request }) {
         y: Math.round((event.clientY - rect.top) * scaleY),
       };
 
-      if (Math.abs(pointerLast.x - pointerStart.x) < 12 && Math.abs(pointerLast.y - pointerStart.y) < 12) {
+      if (
+        Math.abs(pointerLast.x - pointerStart.x) < REMOTE_DRAG_THRESHOLD_PX
+        && Math.abs(pointerLast.y - pointerStart.y) < REMOTE_DRAG_THRESHOLD_PX
+      ) {
         return;
       }
 
@@ -1252,7 +1262,11 @@ function renderRemoteConnectPage({ request }) {
       pointerStart = null;
       pointerLast = null;
 
-      if (!wasDragging && Math.abs(endX - start.x) < 12 && Math.abs(endY - start.y) < 12) {
+      if (
+        !wasDragging
+        && Math.abs(endX - start.x) < REMOTE_DRAG_THRESHOLD_PX
+        && Math.abs(endY - start.y) < REMOTE_DRAG_THRESHOLD_PX
+      ) {
         handleViewportTap(endX, endY).catch((error) => setStatus(error.message));
         return;
       }
