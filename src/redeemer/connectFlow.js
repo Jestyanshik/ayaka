@@ -701,6 +701,41 @@ async function getFocusedFieldMeta(page) {
   }
 }
 
+async function getFieldMetaAtPoint(page, x, y) {
+  try {
+    return await page.evaluate(({ x: clientX, y: clientY }) => {
+      const findEditableTarget = (node) => {
+        let current = node;
+        while (current) {
+          const tagName = String(current.tagName || '').toLowerCase();
+          const inputType = String(current.getAttribute?.('type') || current.type || '').toLowerCase();
+          const editable = tagName === 'textarea'
+            || tagName === 'select'
+            || tagName === 'input'
+            || Boolean(current.isContentEditable);
+
+          if (editable) {
+            return {
+              editable: true,
+              tagName,
+              type: inputType || (current.isContentEditable ? 'text' : ''),
+            };
+          }
+
+          current = current.parentElement || null;
+        }
+
+        return { editable: false, tagName: '', type: '' };
+      };
+
+      const hit = document.elementFromPoint(clientX, clientY);
+      return findEditableTarget(hit);
+    }, { x, y });
+  } catch {
+    return { editable: false, tagName: '', type: '' };
+  }
+}
+
 async function closeRemoteBrowserSession(token) {
   const session = remoteBrowserSessions.get(token);
   if (!session) {
@@ -934,6 +969,11 @@ function renderRemoteConnectPage({ request }) {
     let pollTimer = null;
     let refreshInFlight = false;
     let pointerStart = null;
+    let pointerLast = null;
+    let dragGestureActive = false;
+    let dragStartInFlight = null;
+    let dragMoveInFlight = null;
+    let pendingDragPoint = null;
     let pendingFieldType = 'text';
 
     function setStatus(message) {
@@ -1035,9 +1075,60 @@ function renderRemoteConnectPage({ request }) {
         .then((result) => refreshState().then(() => result));
     }
 
+    function queueDragMove(point) {
+      pendingDragPoint = point;
+      if (dragMoveInFlight) {
+        return dragMoveInFlight;
+      }
+
+      dragMoveInFlight = (async () => {
+        while (pendingDragPoint) {
+          const nextPoint = pendingDragPoint;
+          pendingDragPoint = null;
+          await postAction('dragmove', {
+            x: nextPoint.x,
+            y: nextPoint.y,
+          });
+        }
+      })();
+
+      return dragMoveInFlight.finally(() => {
+        dragMoveInFlight = null;
+      });
+    }
+
+    function ensureDragStarted(startPoint) {
+      if (dragGestureActive) {
+        return Promise.resolve();
+      }
+      if (dragStartInFlight) {
+        return dragStartInFlight;
+      }
+
+      dragStartInFlight = postAction('dragstart', {
+        x: startPoint.x,
+        y: startPoint.y,
+      }).then(() => {
+        dragGestureActive = true;
+      });
+
+      return dragStartInFlight.finally(() => {
+        dragStartInFlight = null;
+      });
+    }
+
     function handleViewportTap(x, y) {
       return postAction('click', { x, y }).then((result) => {
-        showInputModal(result?.focusedField || {});
+        const hitField = result?.hitField || {};
+        const focusedField = result?.focusedField || {};
+        const shouldOpenModal = Boolean(hitField.editable || focusedField.editable);
+
+        if (shouldOpenModal) {
+          showInputModal(focusedField.editable ? focusedField : hitField);
+        } else {
+          hideInputModal();
+        }
+
         return refreshState();
       });
     }
@@ -1122,7 +1213,29 @@ function renderRemoteConnectPage({ request }) {
         x: Math.round((event.clientX - rect.left) * scaleX),
         y: Math.round((event.clientY - rect.top) * scaleY),
       };
+      pointerLast = pointerStart;
       viewport.setPointerCapture(event.pointerId);
+    });
+    viewport.addEventListener('pointermove', (event) => {
+      if (!pointerStart) {
+        return;
+      }
+
+      const rect = viewport.getBoundingClientRect();
+      const scaleX = viewportSize.width / rect.width;
+      const scaleY = viewportSize.height / rect.height;
+      pointerLast = {
+        x: Math.round((event.clientX - rect.left) * scaleX),
+        y: Math.round((event.clientY - rect.top) * scaleY),
+      };
+
+      if (Math.abs(pointerLast.x - pointerStart.x) < 12 && Math.abs(pointerLast.y - pointerStart.y) < 12) {
+        return;
+      }
+
+      ensureDragStarted(pointerStart)
+        .then(() => queueDragMove(pointerLast))
+        .catch((error) => setStatus(error.message));
     });
     viewport.addEventListener('pointerup', (event) => {
       if (!pointerStart) {
@@ -1134,22 +1247,45 @@ function renderRemoteConnectPage({ request }) {
       const endX = Math.round((event.clientX - rect.left) * scaleX);
       const endY = Math.round((event.clientY - rect.top) * scaleY);
       const start = pointerStart;
+      const last = pointerLast || start;
+      const wasDragging = dragGestureActive || Boolean(dragStartInFlight);
       pointerStart = null;
+      pointerLast = null;
 
-      if (Math.abs(endX - start.x) < 12 && Math.abs(endY - start.y) < 12) {
+      if (!wasDragging && Math.abs(endX - start.x) < 12 && Math.abs(endY - start.y) < 12) {
         handleViewportTap(endX, endY).catch((error) => setStatus(error.message));
         return;
       }
 
-      runAction('drag', {
-        startX: start.x,
-        startY: start.y,
-        endX,
-        endY,
-      }).catch((error) => setStatus(error.message));
+      Promise.resolve()
+      .then(() => ensureDragStarted(start))
+      .then(() => {
+        if (last.x === start.x && last.y === start.y) {
+          return Promise.resolve();
+        }
+        return queueDragMove(last);
+      }).then(() => {
+        return queueDragMove({ x: endX, y: endY });
+      }).then(() => {
+        return dragMoveInFlight || Promise.resolve();
+      }).then(() => {
+        return runAction('dragend', {
+          x: endX,
+          y: endY,
+        });
+      }).catch((error) => setStatus(error.message))
+      .finally(() => {
+        dragGestureActive = false;
+        dragStartInFlight = null;
+        pendingDragPoint = null;
+      });
     });
     viewport.addEventListener('pointercancel', () => {
       pointerStart = null;
+      pointerLast = null;
+      dragGestureActive = false;
+      dragStartInFlight = null;
+      pendingDragPoint = null;
     });
   </script>
 </body>
@@ -1516,11 +1652,16 @@ export function registerRedeemConnectRoutes(app) {
     try {
       touchRemoteBrowserSession(session);
       let focusedField = { editable: false, type: '' };
+      let hitField = { editable: false, type: '' };
       switch (action) {
-        case 'click':
-          await page.mouse.click(Number(req.body?.x || 0), Number(req.body?.y || 0));
+        case 'click': {
+          const x = Number(req.body?.x || 0);
+          const y = Number(req.body?.y || 0);
+          hitField = await getFieldMetaAtPoint(page, x, y);
+          await page.mouse.click(x, y);
           focusedField = await getFocusedFieldMeta(page);
           break;
+        }
         case 'type':
           await page.keyboard.type(String(req.body?.text || ''));
           break;
@@ -1530,6 +1671,28 @@ export function registerRedeemConnectRoutes(app) {
         case 'wheel':
           await page.mouse.wheel(0, Number(req.body?.deltaY || 0));
           break;
+        case 'dragstart': {
+          const x = Number(req.body?.x || 0);
+          const y = Number(req.body?.y || 0);
+          await page.mouse.move(x, y, { steps: 4 });
+          await page.waitForTimeout(40);
+          await page.mouse.down();
+          break;
+        }
+        case 'dragmove': {
+          const x = Number(req.body?.x || 0);
+          const y = Number(req.body?.y || 0);
+          await page.mouse.move(x, y, { steps: 6 });
+          break;
+        }
+        case 'dragend': {
+          const x = Number(req.body?.x || 0);
+          const y = Number(req.body?.y || 0);
+          await page.mouse.move(x, y, { steps: 6 });
+          await page.waitForTimeout(40);
+          await page.mouse.up();
+          break;
+        }
         case 'drag': {
           const startX = Number(req.body?.startX || 0);
           const startY = Number(req.body?.startY || 0);
@@ -1557,6 +1720,7 @@ export function registerRedeemConnectRoutes(app) {
       res.json({
         ok: true,
         url: page.url(),
+        hitField,
         focusedField,
       });
     } catch (error) {
