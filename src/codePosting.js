@@ -7,6 +7,9 @@ import { listSubscriberRows, updateSubscriberDeliveryStatuses } from './subscrib
 import { getGameDefinition, getGameLabel } from './gameCatalog.js';
 import { DeleteCodeRowsGI, DeleteCodeRowsHSR, DeleteCodeRowsZZZ } from './database.js';
 
+const RECENT_POST_TTL_MS = 24 * 60 * 60 * 1000;
+const recentPostedCodesByGame = new Map();
+
 function chunkArray(items, chunkSize) {
   const chunks = [];
 
@@ -15,6 +18,60 @@ function chunkArray(items, chunkSize) {
   }
 
   return chunks;
+}
+
+function getRecentPostedCodes(gameType) {
+  const now = Date.now();
+  const recentPostedCodes = recentPostedCodesByGame.get(gameType) || new Map();
+
+  for (const [code, expiresAt] of recentPostedCodes.entries()) {
+    if (expiresAt <= now) {
+      recentPostedCodes.delete(code);
+    }
+  }
+
+  if (recentPostedCodes.size === 0) {
+    recentPostedCodesByGame.delete(gameType);
+    return recentPostedCodes;
+  }
+
+  recentPostedCodesByGame.set(gameType, recentPostedCodes);
+  return recentPostedCodes;
+}
+
+function filterRecentlyPostedRows(rows, gameType, logToFile = () => {}) {
+  if (!rows.length) {
+    return rows;
+  }
+
+  const recentPostedCodes = getRecentPostedCodes(gameType);
+  const filteredRows = rows.filter((row) => !recentPostedCodes.has(row.code));
+
+  if (filteredRows.length !== rows.length) {
+    const skippedCodes = rows
+      .filter((row) => recentPostedCodes.has(row.code))
+      .map((row) => row.code);
+    logToFile(
+      `Skipped ${getGameLabel(gameType)} code(s) that were already posted recently: ${skippedCodes.join(', ')}`,
+    );
+  }
+
+  return filteredRows;
+}
+
+function rememberRecentlyPostedRows(rows, gameType) {
+  if (!rows.length) {
+    return;
+  }
+
+  const recentPostedCodes = getRecentPostedCodes(gameType);
+  const expiresAt = Date.now() + RECENT_POST_TTL_MS;
+
+  for (const row of rows) {
+    recentPostedCodes.set(row.code, expiresAt);
+  }
+
+  recentPostedCodesByGame.set(gameType, recentPostedCodes);
 }
 
 export function getGameChannelId(game) {
@@ -79,7 +136,8 @@ async function publishRowsToTargets(
     markSentFn = null,
   } = {},
 ) {
-  const rowChunks = chunkArray(rows, botConfig.maxCodesPerMessage);
+  const rowsToPublish = filterRecentlyPostedRows(rows, gameType, logToFile);
+  const rowChunks = chunkArray(rowsToPublish, botConfig.maxCodesPerMessage);
   const channel = await client.channels.fetch(channelId);
   const postedRows = [];
 
@@ -89,16 +147,25 @@ async function publishRowsToTargets(
 
     if (channel) {
       await sendComponentMessage(channel, messageData);
+      rememberRecentlyPostedRows(rowChunk, gameType);
       logToFile(
         `Posted ${getGameLabel(gameType)} code chunk to channel ${channelId}: ${rowChunk.map((row) => row.code).join(', ')}`,
       );
     }
 
     if (typeof markSentFn === 'function') {
-      await markSentFn(rowChunk.map((row) => row.rowNumber));
-      logToFile(
-        `Marked ${getGameLabel(gameType)} code chunk as sent: ${rowChunk.map((row) => row.code).join(', ')}`,
-      );
+      try {
+        await markSentFn(rowChunk.map((row) => row.rowNumber));
+        logToFile(
+          `Marked ${getGameLabel(gameType)} code chunk as sent: ${rowChunk.map((row) => row.code).join(', ')}`,
+        );
+      } catch (error) {
+        logToFile(
+          `Failed to mark ${getGameLabel(gameType)} code chunk as sent after Discord post: ${rowChunk.map((row) => row.code).join(', ')} | ${error.message}`,
+          'ERROR',
+        );
+        throw error;
+      }
     }
 
     postedRows.push(...rowChunk);
