@@ -633,12 +633,66 @@ function renderRemoteConnectPage({ request }) {
     }
   });
 
+  const text = {
+    title: '\u0423\u0434\u0430\u043b\u0435\u043d\u043d\u043e\u0435 \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u0435 \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u0430',
+    saveSession: '\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0441\u0435\u0441\u0441\u0438\u044e',
+    intro: '\u0412\u043e\u0439\u0434\u0438 \u0432 \u0430\u043a\u043a\u0430\u0443\u043d\u0442 HoYoLab \u0432 \u0443\u0434\u0430\u043b\u0435\u043d\u043d\u043e\u043c \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u0435, \u0447\u0442\u043e\u0431\u044b \u043c\u044b \u0441\u043e\u0445\u0440\u0430\u043d\u0438\u043b\u0438 \u0441\u0435\u0441\u0441\u0438\u044e, \u043d\u0443\u0436\u043d\u0443\u044e \u0434\u043b\u044f \u0430\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u0435\u0441\u043a\u043e\u0433\u043e \u0432\u0432\u043e\u0434\u0430 \u043a\u043e\u0434\u043e\u0432.',
+    user: '\u041f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u0442\u0435\u043b\u044c',
+    games: '\u0418\u0433\u0440\u044b',
+    server: '\u0421\u0435\u0440\u0432\u0435\u0440',
+    serverFallback: '\u041d\u0435 \u0443\u043a\u0430\u0437\u0430\u043d',
+    placeholder: '\u041d\u0430\u0436\u043c\u0438 <strong>\u0417\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u044c \u0443\u0434\u0430\u043b\u0435\u043d\u043d\u044b\u0439 \u0431\u0440\u0430\u0443\u0437\u0435\u0440</strong>, \u0447\u0442\u043e\u0431\u044b \u0443\u0432\u0438\u0434\u0435\u0442\u044c \u0441\u0442\u0440\u0430\u043d\u0438\u0446\u0443 \u0432\u0445\u043e\u0434\u0430.',
+    viewportAlt: '\u0423\u0434\u0430\u043b\u0435\u043d\u043d\u044b\u0439 \u0431\u0440\u0430\u0443\u0437\u0435\u0440',
+    inputTitle: '\u0412\u0432\u043e\u0434 \u0442\u0435\u043a\u0441\u0442\u0430',
+    inputHint: '\u0412\u0432\u0435\u0434\u0438 \u0442\u0435\u043a\u0441\u0442 \u0438 \u043e\u0442\u043f\u0440\u0430\u0432\u044c \u0435\u0433\u043e \u0432 \u0430\u043a\u0442\u0438\u0432\u043d\u043e\u0435 \u043f\u043e\u043b\u0435 \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u0430.',
+    textMode: '\u0422\u0435\u043a\u0441\u0442',
+    cancel: '\u041e\u0442\u043c\u0435\u043d\u0430',
+    submit: '\u0412\u0432\u0435\u0441\u0442\u0438',
+    actions: '\u0414\u0435\u0439\u0441\u0442\u0432\u0438\u044f',
+    start: '\u0417\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u044c \u0443\u0434\u0430\u043b\u0435\u043d\u043d\u044b\u0439 \u0431\u0440\u0430\u0443\u0437\u0435\u0440',
+    refresh: '\u041e\u0431\u043d\u043e\u0432\u0438\u0442\u044c \u043a\u0430\u0434\u0440',
+    openInput: '\u041e\u0442\u043a\u0440\u044b\u0442\u044c \u043e\u043a\u043d\u043e \u0432\u0432\u043e\u0434\u0430',
+    back: '\u041d\u0430\u0437\u0430\u0434',
+    reload: '\u041f\u0435\u0440\u0435\u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c',
+    scrollUp: '\u041f\u0440\u043e\u043a\u0440\u0443\u0442\u0438\u0442\u044c \u0432\u0432\u0435\u0440\u0445',
+    scrollDown: '\u041f\u0440\u043e\u043a\u0440\u0443\u0442\u0438\u0442\u044c \u0432\u043d\u0438\u0437',
+    order: '\u041f\u043e\u0440\u044f\u0434\u043e\u043a \u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0439',
+    hints: '\u041f\u043e\u0434\u0441\u043a\u0430\u0437\u043a\u0438',
+    waiting: '\u041e\u0436\u0438\u0434\u0430\u044e \u0437\u0430\u043f\u0443\u0441\u043a\u0430.',
+    statusStarted: '\u0437\u0430\u043f\u0443\u0449\u0435\u043d',
+    statusWaiting: '\u043e\u0436\u0438\u0434\u0430\u043d\u0438\u0435',
+    statusUrl: 'URL',
+    statusPage: '\u0421\u0442\u0440\u0430\u043d\u0438\u0446\u0430',
+    urlFallback: '\u043d\u0435 \u043e\u0442\u043a\u0440\u044b\u0442',
+    pageFallback: '\u043d\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043d\u043e',
+    launching: '\u0417\u0430\u043f\u0443\u0441\u043a \u0443\u0434\u0430\u043b\u0435\u043d\u043d\u043e\u0433\u043e \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u0430...',
+    enterTextFirst: '\u0412\u0432\u0435\u0434\u0438\u0442\u0435 \u0442\u0435\u043a\u0441\u0442 \u043f\u0435\u0440\u0435\u0434 \u043e\u0442\u043f\u0440\u0430\u0432\u043a\u043e\u0439.',
+    saving: '\u0421\u043e\u0445\u0440\u0430\u043d\u044f\u044e \u0441\u0435\u0441\u0441\u0438\u044e...',
+    savedFallback: '\u0421\u0435\u0441\u0441\u0438\u044f \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0430.',
+  };
+
+  const stepsHtml = [
+    `\u041d\u0430\u0436\u043c\u0438 <strong>${text.start}</strong>.`,
+    '\u041a\u043e\u0433\u0434\u0430 \u043e\u0442\u043a\u0440\u044b\u043b\u0441\u044f \u044d\u043a\u0440\u0430\u043d \u043d\u0430\u0433\u0440\u0430\u0434, \u043d\u0430\u0436\u043c\u0438 \u043d\u0430 \u043e\u0431\u043b\u0430\u0441\u0442\u044c <strong>Day 1</strong> \u0438\u043b\u0438 \u043d\u0430 \u043a\u043d\u043e\u043f\u043a\u0443 \u0432\u0445\u043e\u0434\u0430, \u0447\u0442\u043e\u0431\u044b \u043f\u043e\u044f\u0432\u0438\u043b\u043e\u0441\u044c \u043e\u043a\u043d\u043e \u0430\u0432\u0442\u043e\u0440\u0438\u0437\u0430\u0446\u0438\u0438.',
+    '\u041d\u0430\u0436\u043c\u0438 \u043d\u0430 \u043f\u043e\u043b\u0435 \u043b\u043e\u0433\u0438\u043d\u0430 \u0438\u043b\u0438 \u043f\u0430\u0440\u043e\u043b\u044f \u043d\u0430 \u0441\u043a\u0440\u0438\u043d\u0448\u043e\u0442\u0435, \u0447\u0442\u043e\u0431\u044b \u043e\u0442\u043a\u0440\u044b\u0442\u044c \u0432\u0432\u043e\u0434 \u0432 \u043d\u043e\u0432\u043e\u043c \u043e\u043a\u043d\u0435.',
+    '\u0427\u0442\u043e\u0431\u044b \u0434\u0432\u0438\u043d\u0443\u0442\u044c \u0441\u043b\u0430\u0439\u0434\u0435\u0440, \u043d\u0430\u0436\u043c\u0438\u0442\u0435 \u041f\u041a\u041c \u043f\u043e \u0441\u043b\u0430\u0439\u0434\u0435\u0440\u0443 \u0438 \u0437\u0430\u0442\u0435\u043c \u041b\u041a\u041c \u043f\u043e \u043c\u0435\u0441\u0442\u0443 \u043a\u0443\u0434\u0430 \u0445\u043e\u0442\u0438\u0442\u0435 \u043f\u043e\u0434\u0432\u0438\u043d\u0443\u0442\u044c \u0441\u043b\u0430\u0439\u0434\u0435\u0440.',
+    `\u041f\u043e\u0441\u043b\u0435 \u0432\u0445\u043e\u0434\u0430 \u043d\u0430\u0436\u043c\u0438 <strong>${text.saveSession}</strong>.`,
+  ].map((step) => `<li>${step}</li>`).join('');
+
+  const hintsHtml = [
+    `\u0415\u0441\u043b\u0438 \u043f\u043e\u043b\u0435 \u0443\u0436\u0435 \u0432\u044b\u0434\u0435\u043b\u0435\u043d\u043e \u0438 \u043d\u043e\u0432\u043e\u0435 \u043e\u043a\u043d\u043e \u043d\u0435 \u043e\u0442\u043a\u0440\u044b\u043b\u043e\u0441\u044c, \u043d\u0430\u0436\u043c\u0438 <strong>${text.openInput}</strong>, \u0447\u0442\u043e\u0431\u044b \u043e\u0442\u043a\u0440\u044b\u0442\u044c popup \u0432\u0440\u0443\u0447\u043d\u0443\u044e.`,
+    '\u0415\u0441\u043b\u0438 \u0432\u0438\u0434\u0438\u0448\u044c \u044d\u043a\u0440\u0430\u043d \u043d\u0430\u0433\u0440\u0430\u0434, \u043d\u043e \u0432\u0445\u043e\u0434\u0430 \u0432 \u0430\u043a\u043a\u0430\u0443\u043d\u0442 \u043d\u0435\u0442, \u0441\u043d\u0430\u0447\u0430\u043b\u0430 \u043e\u0442\u043a\u0440\u043e\u0439 \u043e\u043a\u043d\u043e \u0430\u0432\u0442\u043e\u0440\u0438\u0437\u0430\u0446\u0438\u0438.',
+    '\u041a\u043d\u043e\u043f\u043a\u0438 <strong>Tab</strong>, <strong>Enter</strong> \u0438 <strong>Backspace</strong> \u043f\u043e\u043c\u043e\u0433\u0430\u044e\u0442, \u0435\u0441\u043b\u0438 \u043a\u0443\u0440\u0441\u043e\u0440 \u0443\u0436\u0435 \u0441\u0442\u043e\u0438\u0442 \u0432 \u043d\u0443\u0436\u043d\u043e\u043c \u043f\u043e\u043b\u0435.',
+    '\u0415\u0441\u043b\u0438 \u043e\u043a\u043d\u043e \u043d\u0435 \u043e\u0431\u043d\u043e\u0432\u0438\u043b\u043e\u0441\u044c, \u043d\u0430\u0436\u043c\u0438 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0435.',
+    '\u0421\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u043d\u0430\u044f \u0441\u0435\u0441\u0441\u0438\u044f \u0431\u0443\u0434\u0435\u0442 \u0440\u0430\u0431\u043e\u0442\u0430\u0442\u044c \u0442\u043e\u043b\u044c\u043a\u043e \u0434\u043b\u044f \u0442\u0435\u0445 \u0438\u0433\u0440, \u0447\u0442\u043e \u0442\u044b \u0432\u044b\u0431\u0440\u0430\u043b \u0432 HoYoLab.',
+  ].map((hint) => `<li>${hint}</li>`).join('');
+
   return `<!doctype html>
 <html lang="ru">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Удаленное подключение браузера</title>
+  <title>${text.title}</title>
   <style>
     body { margin: 0; font-family: system-ui, sans-serif; background: #0f1720; color: #edf2f7; }
     .wrap { width: min(1400px, calc(100vw - 24px)); margin: 12px auto 24px; display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr) 320px; }
@@ -688,49 +742,49 @@ function renderRemoteConnectPage({ request }) {
   <div class="wrap">
     <section class="panel">
       <div class="panel-header">
-        <h1>Удаленное подключение браузера</h1>
-        <button class="success save-inline" id="save-btn" type="button">Сохранить сессию</button>
+        <h1>${text.title}</h1>
+        <button class="success save-inline" id="save-btn" type="button">${text.saveSession}</button>
       </div>
-      <p>Войди в аккаунт HoYoLab в удаленном браузере, чтобы мы сохранили сессию, нужную для автоматического ввода кодов.</p>
+      <p>${text.intro}</p>
       <div class="meta">
-        <div><strong>Пользователь:</strong> ${escapeHtml(request.userTag)}</div>
-        <div><strong>Игры:</strong> ${escapeHtml(gameLabels.join(', '))}</div>
-        <div><strong>Сервер:</strong> ${escapeHtml(request.server || 'Не указан')}</div>
+        <div><strong>${text.user}:</strong> ${escapeHtml(request.userTag)}</div>
+        <div><strong>${text.games}:</strong> ${escapeHtml(gameLabels.join(', '))}</div>
+        <div><strong>${text.server}:</strong> ${escapeHtml(request.server || text.serverFallback)}</div>
       </div>
       <div class="viewport-shell" id="viewport-shell">
-        <div class="placeholder" id="placeholder">Нажми <strong>Запустить удаленный браузер</strong>, чтобы увидеть страницу входа.</div>
-        <img id="viewport" alt="Удаленный браузер" hidden />
+        <div class="placeholder" id="placeholder">${text.placeholder}</div>
+        <img id="viewport" alt="${text.viewportAlt}" hidden />
         <div class="input-modal" id="input-modal" hidden>
           <div class="input-card">
             <div>
-              <h3 id="input-modal-title">Ввод текста</h3>
-              <p id="input-modal-hint">Введи текст и отправь его в активное поле браузера.</p>
+              <h3 id="input-modal-title">${text.inputTitle}</h3>
+              <p id="input-modal-hint">${text.inputHint}</p>
             </div>
             <div class="input-mode">
-              <button class="active" id="modal-text-btn" type="button">Текст</button>
+              <button class="active" id="modal-text-btn" type="button">${text.textMode}</button>
             </div>
             <input id="modal-input" type="text" autocomplete="off" />
             <div class="input-actions">
-              <button id="modal-cancel-btn" type="button">Отмена</button>
-              <button class="primary" id="modal-submit-btn" type="button">Ввести</button>
+              <button id="modal-cancel-btn" type="button">${text.cancel}</button>
+              <button class="primary" id="modal-submit-btn" type="button">${text.submit}</button>
             </div>
           </div>
         </div>
       </div>
     </section>
     <aside class="sidebar">
-      <h2>Действия</h2>
+      <h2>${text.actions}</h2>
       <div class="grid">
-        <button class="primary" id="start-btn" type="button">Запустить удаленный браузер</button>
-        <button id="refresh-btn" type="button">Обновить кадр</button>
-        <button id="open-input-btn" type="button">Открыть окно ввода</button>
+        <button class="primary" id="start-btn" type="button">${text.start}</button>
+        <button id="refresh-btn" type="button">${text.refresh}</button>
+        <button id="open-input-btn" type="button">${text.openInput}</button>
         <div class="row">
-          <button id="back-btn" type="button">Назад</button>
-          <button id="reload-btn" type="button">Перезагрузить</button>
+          <button id="back-btn" type="button">${text.back}</button>
+          <button id="reload-btn" type="button">${text.reload}</button>
         </div>
         <div class="row">
-          <button id="scroll-up-btn" type="button">Прокрутить вверх</button>
-          <button id="scroll-down-btn" type="button">Прокрутить вниз</button>
+          <button id="scroll-up-btn" type="button">${text.scrollUp}</button>
+          <button id="scroll-down-btn" type="button">${text.scrollDown}</button>
         </div>
         <div class="row3">
           <button id="tab-btn" type="button">Tab</button>
@@ -738,32 +792,34 @@ function renderRemoteConnectPage({ request }) {
           <button id="backspace-btn" type="button">Backspace</button>
         </div>
         <div class="small">
-          <strong>Порядок действий:</strong>
-          <ol class="tips">
-            <li>Нажми <strong>Запустить удаленный браузер</strong>.</li>
-            <li>Когда открылся экран наград, нажми на область <strong>Day 1</strong> или на кнопку входа, чтобы появилось окно авторизации.</li>
-            <li>Нажми на поле логина или пароля на скриншоте, чтобы открыть ввод в новом окне.</li>
-            <li>Чтобы двинуть слайдер, нажмите ПКМ по слайдеру и затем ЛКМ по месту куда хотите подвинуть слайдер.</li>
-            <li>После входа нажми <strong>Сохранить сессию</strong>.</li>
-          </ol>
+          <strong>${text.order}:</strong>
+          <ol class="tips">${stepsHtml}</ol>
         </div>
         <div class="small">
-          <strong>Подсказки:</strong>
-          <ul class="tips">
-            <li>Если поле уже выделено и новое окно не открылось, нажми <strong>Открыть окно ввода</strong>, чтобы открыть popup вручную.</li>
-            <li>Если видишь экран наград, награды, но входа в аккаунт нет, сначала открой окно авторизации.</li>
-            <li>Кнопки <strong>Tab</strong>, <strong>Enter</strong> и <strong>Backspace</strong> помогают, если курсор уже стоит в нужном поле.</li>
-            <li>Если окно не обновилось, нажми обновление.</li>
-            <li>Сохраненная сессия будет работать только для тех игр, что ты выбрал в HoYoLab.</li>
-          </ul>
+          <strong>${text.hints}:</strong>
+          <ul class="tips">${hintsHtml}</ul>
         </div>
-        <div class="status" id="status">Ожидаю запуска.</div>
+        <div class="status" id="status">${text.waiting}</div>
       </div>
     </aside>
   </div>
   <script>
     const token = ${JSON.stringify(request.token)};
     const dragThresholdPx = ${JSON.stringify(REMOTE_DRAG_THRESHOLD_PX)};
+    const labels = ${JSON.stringify({
+      inputTitle: '\u0412\u0432\u043e\u0434 \u0442\u0435\u043a\u0441\u0442\u0430',
+      inputHint: '\u0412\u0432\u0435\u0434\u0438 \u0442\u0435\u043a\u0441\u0442 \u0438 \u043e\u0442\u043f\u0440\u0430\u0432\u044c \u0435\u0433\u043e \u0432 \u0430\u043a\u0442\u0438\u0432\u043d\u043e\u0435 \u043f\u043e\u043b\u0435 \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u0430.',
+      statusStarted: '\u0437\u0430\u043f\u0443\u0449\u0435\u043d',
+      statusWaiting: '\u043e\u0436\u0438\u0434\u0430\u043d\u0438\u0435',
+      statusUrl: 'URL',
+      statusPage: '\u0421\u0442\u0440\u0430\u043d\u0438\u0446\u0430',
+      urlFallback: '\u043d\u0435 \u043e\u0442\u043a\u0440\u044b\u0442',
+      pageFallback: '\u043d\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043d\u043e',
+      launching: '\u0417\u0430\u043f\u0443\u0441\u043a \u0443\u0434\u0430\u043b\u0435\u043d\u043d\u043e\u0433\u043e \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u0430...',
+      enterTextFirst: '\u0412\u0432\u0435\u0434\u0438\u0442\u0435 \u0442\u0435\u043a\u0441\u0442 \u043f\u0435\u0440\u0435\u0434 \u043e\u0442\u043f\u0440\u0430\u0432\u043a\u043e\u0439.',
+      saving: '\u0421\u043e\u0445\u0440\u0430\u043d\u044f\u044e \u0441\u0435\u0441\u0441\u0438\u044e...',
+      savedFallback: '\u0421\u0435\u0441\u0441\u0438\u044f \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0430.',
+    })};
     const viewport = document.getElementById('viewport');
     const placeholder = document.getElementById('placeholder');
     const statusNode = document.getElementById('status');
@@ -794,8 +850,8 @@ function renderRemoteConnectPage({ request }) {
     }
 
     function setInputMode() {
-      modalTitle.textContent = 'Ввод текста';
-      modalHint.textContent = 'Введи текст и отправь его в активное поле браузера.';
+      modalTitle.textContent = labels.inputTitle;
+      modalHint.textContent = labels.inputHint;
       modalInput.type = 'text';
       modalTextBtn.classList.add('active');
     }
@@ -849,14 +905,14 @@ function renderRemoteConnectPage({ request }) {
           viewport.hidden = false;
           viewport.src = '/redeem/connect/' + token + '/screenshot?ts=' + Date.now();
         }
-        setStatus('Статус: ' + (state.started ? 'запущен' : 'ожидание') + '\nURL: ' + (state.url || 'не открыт') + '\nСтраница: ' + (state.title || 'неизвестно'));
+        setStatus('Статус: ' + (state.started ? labels.statusStarted : labels.statusWaiting) + '\n' + labels.statusUrl + ': ' + (state.url || labels.urlFallback) + '\n' + labels.statusPage + ': ' + (state.title || labels.pageFallback));
       } finally {
         refreshInFlight = false;
       }
     }
 
     async function startSession() {
-      setStatus('Запуск удаленного браузера...');
+      setStatus(labels.launching);
       await api('/redeem/connect/' + token + '/start', { method: 'POST' });
       await refreshState();
       if (!pollTimer) {
@@ -974,12 +1030,12 @@ function renderRemoteConnectPage({ request }) {
       modalInput.focus();
     });
     document.getElementById('modal-submit-btn').addEventListener('click', () => {
-      const text = modalInput.value;
-      if (!text) {
-        setStatus('Введите текст перед отправкой.');
+      const textValue = modalInput.value;
+      if (!textValue) {
+        setStatus(labels.enterTextFirst);
         return;
       }
-      runAction('type', { text }).then(() => {
+      runAction('type', { text: textValue }).then(() => {
         hideInputModal();
       }).catch((error) => setStatus(error.message));
     });
@@ -1000,9 +1056,9 @@ function renderRemoteConnectPage({ request }) {
     });
     document.getElementById('save-btn').addEventListener('click', async () => {
       try {
-        setStatus('Сохраняю сессию...');
+        setStatus(labels.saving);
         const result = await api('/redeem/connect/' + token + '/finalize', { method: 'POST' });
-        setStatus(result.message || 'Сессия сохранена.');
+        setStatus(result.message || labels.savedFallback);
       } catch (error) {
         setStatus(error.message);
       }
@@ -1074,27 +1130,22 @@ function renderRemoteConnectPage({ request }) {
       }
 
       Promise.resolve()
-      .then(() => ensureDragStarted(start))
-      .then(() => {
-        if (last.x === start.x && last.y === start.y) {
-          return Promise.resolve();
-        }
-        return queueDragMove(last);
-      }).then(() => {
-        return queueDragMove({ x: endX, y: endY });
-      }).then(() => {
-        return dragMoveInFlight || Promise.resolve();
-      }).then(() => {
-        return runAction('dragend', {
-          x: endX,
-          y: endY,
+        .then(() => ensureDragStarted(start))
+        .then(() => {
+          if (last.x === start.x && last.y === start.y) {
+            return Promise.resolve();
+          }
+          return queueDragMove(last);
+        })
+        .then(() => queueDragMove({ x: endX, y: endY }))
+        .then(() => dragMoveInFlight || Promise.resolve())
+        .then(() => runAction('dragend', { x: endX, y: endY }))
+        .catch((error) => setStatus(error.message))
+        .finally(() => {
+          dragGestureActive = false;
+          dragStartInFlight = null;
+          pendingDragPoint = null;
         });
-      }).catch((error) => setStatus(error.message))
-      .finally(() => {
-        dragGestureActive = false;
-        dragStartInFlight = null;
-        pendingDragPoint = null;
-      });
     });
     viewport.addEventListener('click', (event) => {
       if (ignoreNextViewportClick) {
@@ -1125,12 +1176,11 @@ function renderRemoteConnectPage({ request }) {
 </html>`;
 }
 
-
 export function registerRedeemConnectRoutes(app) {
   app.get('/redeem/connect/:token', async (req, res) => {
     const request = await getConnectRequest(req.params.token);
     if (!request) {
-      res.status(410).send('Эта ссылка удаленного подключения недействительна или уже истекла.');
+      res.status(410).send('\u042d\u0442\u0430 \u0441\u0441\u044b\u043b\u043a\u0430 \u0443\u0434\u0430\u043b\u0435\u043d\u043d\u043e\u0433\u043e \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u044f \u043d\u0435\u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0442\u0435\u043b\u044c\u043d\u0430 \u0438\u043b\u0438 \u0443\u0436\u0435 \u0438\u0441\u0442\u0435\u043a\u043b\u0430.');
       return;
     }
 
@@ -1140,7 +1190,7 @@ export function registerRedeemConnectRoutes(app) {
   app.post('/redeem/connect/:token/start', async (req, res) => {
     const request = await getConnectRequest(req.params.token);
     if (!request) {
-      res.status(410).json({ error: 'Эта ссылка удаленного подключения недействительна или уже истекла.' });
+      res.status(410).json({ error: '\u042d\u0442\u0430 \u0441\u0441\u044b\u043b\u043a\u0430 \u0443\u0434\u0430\u043b\u0435\u043d\u043d\u043e\u0433\u043e \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u044f \u043d\u0435\u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0442\u0435\u043b\u044c\u043d\u0430 \u0438\u043b\u0438 \u0443\u0436\u0435 \u0438\u0441\u0442\u0435\u043a\u043b\u0430.' });
       return;
     }
 
@@ -1161,7 +1211,7 @@ export function registerRedeemConnectRoutes(app) {
   app.get('/redeem/connect/:token/state', async (req, res) => {
     const request = await getConnectRequest(req.params.token);
     if (!request) {
-      res.status(410).json({ error: 'Эта ссылка удаленного подключения недействительна или уже истекла.' });
+      res.status(410).json({ error: '\u042d\u0442\u0430 \u0441\u0441\u044b\u043b\u043a\u0430 \u0443\u0434\u0430\u043b\u0435\u043d\u043d\u043e\u0433\u043e \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u044f \u043d\u0435\u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0442\u0435\u043b\u044c\u043d\u0430 \u0438\u043b\u0438 \u0443\u0436\u0435 \u0438\u0441\u0442\u0435\u043a\u043b\u0430.' });
       return;
     }
 
@@ -1182,14 +1232,14 @@ export function registerRedeemConnectRoutes(app) {
   app.get('/redeem/connect/:token/screenshot', async (req, res) => {
     const request = await getConnectRequest(req.params.token);
     if (!request) {
-      res.status(410).send('Эта ссылка удаленного подключения недействительна или уже истекла.');
+      res.status(410).send('\u042d\u0442\u0430 \u0441\u0441\u044b\u043b\u043a\u0430 \u0443\u0434\u0430\u043b\u0435\u043d\u043d\u043e\u0433\u043e \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u044f \u043d\u0435\u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0442\u0435\u043b\u044c\u043d\u0430 \u0438\u043b\u0438 \u0443\u0436\u0435 \u0438\u0441\u0442\u0435\u043a\u043b\u0430.');
       return;
     }
 
     const session = remoteBrowserSessions.get(req.params.token);
     const page = getRemoteBrowserPage(session);
     if (!page) {
-      res.status(409).send('Удаленная браузерная сессия еще не запущена.');
+      res.status(409).send('\u0423\u0434\u0430\u043b\u0435\u043d\u043d\u0430\u044f \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u043d\u0430\u044f \u0441\u0435\u0441\u0441\u0438\u044f \u0435\u0449\u0435 \u043d\u0435 \u0437\u0430\u043f\u0443\u0449\u0435\u043d\u0430.');
       return;
     }
 
@@ -1210,14 +1260,14 @@ export function registerRedeemConnectRoutes(app) {
   app.post('/redeem/connect/:token/action', async (req, res) => {
     const request = await getConnectRequest(req.params.token);
     if (!request) {
-      res.status(410).json({ error: 'Эта ссылка удаленного подключения недействительна или уже истекла.' });
+      res.status(410).json({ error: '\u042d\u0442\u0430 \u0441\u0441\u044b\u043b\u043a\u0430 \u0443\u0434\u0430\u043b\u0435\u043d\u043d\u043e\u0433\u043e \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u044f \u043d\u0435\u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0442\u0435\u043b\u044c\u043d\u0430 \u0438\u043b\u0438 \u0443\u0436\u0435 \u0438\u0441\u0442\u0435\u043a\u043b\u0430.' });
       return;
     }
 
     const session = remoteBrowserSessions.get(req.params.token);
     const page = getRemoteBrowserPage(session);
     if (!page) {
-      res.status(409).json({ error: 'Удаленная браузерная сессия еще не запущена.' });
+      res.status(409).json({ error: '\u0423\u0434\u0430\u043b\u0435\u043d\u043d\u0430\u044f \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u043d\u0430\u044f \u0441\u0435\u0441\u0441\u0438\u044f \u0435\u0449\u0435 \u043d\u0435 \u0437\u0430\u043f\u0443\u0449\u0435\u043d\u0430.' });
       return;
     }
 
@@ -1287,7 +1337,7 @@ export function registerRedeemConnectRoutes(app) {
           await page.goBack({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
           break;
         default:
-          res.status(400).json({ error: 'Неподдерживаемое действие.' });
+          res.status(400).json({ error: '\u041d\u0435\u043f\u043e\u0434\u0434\u0435\u0440\u0436\u0438\u0432\u0430\u0435\u043c\u043e\u0435 \u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0435.' });
           return;
       }
 
@@ -1306,14 +1356,14 @@ export function registerRedeemConnectRoutes(app) {
   app.post('/redeem/connect/:token/finalize', async (req, res) => {
     const request = await getConnectRequest(req.params.token);
     if (!request) {
-      res.status(410).json({ error: 'Эта ссылка удаленного подключения недействительна или уже истекла.' });
+      res.status(410).json({ error: '\u042d\u0442\u0430 \u0441\u0441\u044b\u043b\u043a\u0430 \u0443\u0434\u0430\u043b\u0435\u043d\u043d\u043e\u0433\u043e \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u044f \u043d\u0435\u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0442\u0435\u043b\u044c\u043d\u0430 \u0438\u043b\u0438 \u0443\u0436\u0435 \u0438\u0441\u0442\u0435\u043a\u043b\u0430.' });
       return;
     }
 
     const session = remoteBrowserSessions.get(req.params.token);
     const page = getRemoteBrowserPage(session);
     if (!session || !page) {
-      res.status(409).json({ error: 'Удаленная браузерная сессия еще не запущена.' });
+      res.status(409).json({ error: '\u0423\u0434\u0430\u043b\u0435\u043d\u043d\u0430\u044f \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u043d\u0430\u044f \u0441\u0435\u0441\u0441\u0438\u044f \u0435\u0449\u0435 \u043d\u0435 \u0437\u0430\u043f\u0443\u0449\u0435\u043d\u0430.' });
       return;
     }
 
@@ -1353,7 +1403,7 @@ export function registerRedeemConnectRoutes(app) {
       logToFile(`Remote browser connect completed for ${getConnectActorLabel(request)}: ${request.accountAlias} (${request.games.join(',')})`).catch(() => {});
       res.json({
         ok: true,
-        message: 'Сессия успешно сохранена. Эту страницу можно закрыть и вернуться в Discord.',
+        message: '\u0421\u0435\u0441\u0441\u0438\u044f \u0443\u0441\u043f\u0435\u0448\u043d\u043e \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0430. \u042d\u0442\u0443 \u0441\u0442\u0440\u0430\u043d\u0438\u0446\u0443 \u043c\u043e\u0436\u043d\u043e \u0437\u0430\u043a\u0440\u044b\u0442\u044c \u0438 \u0432\u0435\u0440\u043d\u0443\u0442\u044c\u0441\u044f \u0432 Discord.',
       });
     } catch (error) {
       await mutateConnectRequest(req.params.token, (draft) => {

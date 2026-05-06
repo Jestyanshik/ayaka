@@ -132,6 +132,11 @@ function requireWebAuth(req, res, next) {
 }
 
 function buildLoginPage(errorMessage = '') {
+  const introText = '\u0412\u0432\u0435\u0434\u0438\u0442\u0435 \u043f\u0430\u0440\u043e\u043b\u044c \u0434\u043b\u044f \u0434\u043e\u0441\u0442\u0443\u043f\u0430 \u043a \u0432\u0435\u0431-\u0438\u043d\u0442\u0435\u0440\u0444\u0435\u0439\u0441\u0443.';
+  const passwordLabel = '\u041f\u0430\u0440\u043e\u043b\u044c';
+  const submitLabel = '\u0412\u043e\u0439\u0442\u0438';
+  const errorBlock = errorMessage ? `<div class="error">${escapeHtml(errorMessage)}</div>` : '';
+
   return `<!doctype html>
 <html lang="ru">
 <head>
@@ -152,12 +157,12 @@ function buildLoginPage(errorMessage = '') {
 <body>
   <form class="card" method="post" action="/login">
     <h1>Ayaka Web</h1>
-    <p>Р’РІРµРґРёС‚Рµ РїР°СЂРѕР»СЊ РґР»СЏ РґРѕСЃС‚СѓРїР° Рє РІРµР±-РёРЅС‚РµСЂС„РµР№СЃСѓ.</p>
-    ${errorMessage ? `<div class="error">${escapeHtml(errorMessage)}</div>` : ''}
-    <label>РџР°СЂРѕР»СЊ
+    <p>${introText}</p>
+    ${errorBlock}
+    <label>${passwordLabel}
       <input type="password" name="password" autocomplete="current-password" required>
     </label>
-    <button type="submit">Р’РѕР№С‚Рё</button>
+    <button type="submit">${submitLabel}</button>
   </form>
 </body>
 </html>`;
@@ -168,9 +173,24 @@ function buildHomePage() {
     {
       title: 'Log Viewer',
       href: logViewerConfig.path,
-      description: 'РџСЂРѕСЃРјРѕС‚СЂ Р»РѕРіРѕРІ СЃ РїРѕС‚РѕРєР°РјРё Main Рё Promo Redeem.',
+      description: '\u041f\u0440\u043e\u0441\u043c\u043e\u0442\u0440 \u043b\u043e\u0433\u043e\u0432 \u0441 \u043f\u043e\u0442\u043e\u043a\u0430\u043c\u0438 Main \u0438 Promo Redeem.',
     },
   ];
+
+  const homeIntro = '\u0414\u043e\u043c\u0430\u0448\u043d\u044f\u044f \u0441\u0442\u0440\u0430\u043d\u0438\u0446\u0430 \u0432\u0435\u0431-\u0438\u043d\u0442\u0435\u0440\u0444\u0435\u0439\u0441\u0430 \u043d\u0430';
+  const logoutLabel = '\u0412\u044b\u0439\u0442\u0438';
+  const openLabel = '\u041e\u0442\u043a\u0440\u044b\u0442\u044c';
+  const sectionTitle = '\u0427\u0442\u043e \u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e \u043d\u0430 \u044d\u0442\u043e\u043c \u0434\u043e\u043c\u0435\u043d\u0435';
+  const rootLine = '\u044d\u0442\u0430 \u0441\u0442\u0430\u0440\u0442\u043e\u0432\u0430\u044f \u0441\u0442\u0440\u0430\u043d\u0438\u0446\u0430 \u0441\u043e \u0441\u0441\u044b\u043b\u043a\u0430\u043c\u0438.';
+  const logsLine = '\u043f\u0440\u043e\u0441\u043c\u043e\u0442\u0440 \u043b\u043e\u0433\u043e\u0432.';
+  const redeemLine = '\u043e\u0434\u043d\u043e\u0440\u0430\u0437\u043e\u0432\u044b\u0435 \u0441\u0441\u044b\u043b\u043a\u0438 \u043d\u0430 \u0443\u0434\u0430\u043b\u0435\u043d\u043d\u043e\u0435 \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u0435, \u043a\u043e\u0442\u043e\u0440\u044b\u0435 \u0431\u043e\u0442 \u0432\u044b\u0434\u0430\u0435\u0442 \u043e\u0442\u0434\u0435\u043b\u044c\u043d\u043e \u0432 Discord.';
+  const linksHtml = links.map((link) => `
+        <article class="card">
+          <h2>${escapeHtml(link.title)}</h2>
+          <p>${escapeHtml(link.description)}</p>
+          <a class="button" href="${escapeHtml(link.href)}">${openLabel}</a>
+        </article>
+      `).join('');
 
   return `<!doctype html>
 <html lang="ru">
@@ -202,28 +222,22 @@ function buildHomePage() {
     <section class="topbar">
       <div>
         <h1>Ayaka Web</h1>
-        <p>РђРґРјРёРЅСЃРєР°СЏ СЃС‚Р°СЂС‚РѕРІР°СЏ СЃС‚СЂР°РЅРёС†Р° РІРµР±-РёРЅС‚РµСЂС„РµР№СЃР° РЅР° ${escapeHtml(webConfig.publicBaseUrl)}.</p>
+        <p>${homeIntro} ${escapeHtml(webConfig.publicBaseUrl)}.</p>
       </div>
       <form method="post" action="/logout">
-        <button type="submit">Р’С‹Р№С‚Рё</button>
+        <button type="submit">${logoutLabel}</button>
       </form>
     </section>
 
     <section class="grid">
-      ${links.map((link) => `
-        <article class="card">
-          <h2>${escapeHtml(link.title)}</h2>
-          <p>${escapeHtml(link.description)}</p>
-          <a class="button" href="${escapeHtml(link.href)}">РћС‚РєСЂС‹С‚СЊ</a>
-        </article>
-      `).join('')}
+      ${linksHtml}
     </section>
 
     <section class="card meta">
-      <h2>Р§С‚Рѕ РґРѕСЃС‚СѓРїРЅРѕ РЅР° СЌС‚РѕРј РґРѕРјРµРЅРµ</h2>
-      <p><code>/</code> вЂ” СЌС‚Р° СЃС‚СЂР°РЅРёС†Р° СЃРѕ СЃСЃС‹Р»РєР°РјРё.</p>
-      <p><code>${escapeHtml(logViewerConfig.path)}</code> вЂ” log viewer.</p>
-      <p><code>/redeem/connect/&lt;token&gt;</code> вЂ” РѕРґРЅРѕСЂР°Р·РѕРІС‹Рµ СЃСЃС‹Р»РєРё РЅР° СѓРґР°Р»С‘РЅРЅРѕРµ РїРѕРґРєР»СЋС‡РµРЅРёРµ, РєРѕС‚РѕСЂС‹Рµ Р±РѕС‚ РІС‹РґР°С‘С‚ РѕС‚РґРµР»СЊРЅРѕ РІ Discord.</p>
+      <h2>${sectionTitle}</h2>
+      <p><code>/</code> - ${rootLine}</p>
+      <p><code>${escapeHtml(logViewerConfig.path)}</code> - ${logsLine}</p>
+      <p><code>/redeem/connect/&lt;token&gt;</code> - ${redeemLine}</p>
     </section>
   </div>
 </body>
@@ -247,7 +261,7 @@ app.post('/login', (req, res) => {
 
   const password = String(req.body?.password || '');
   if (password !== webConfig.uiPassword) {
-    res.status(401).type('html').send(buildLoginPage('РќРµРІРµСЂРЅС‹Р№ РїР°СЂРѕР»СЊ.'));
+    res.status(401).type('html').send(buildLoginPage('\u041d\u0435\u0432\u0435\u0440\u043d\u044b\u0439 \u043f\u0430\u0440\u043e\u043b\u044c.'));
     return;
   }
 
