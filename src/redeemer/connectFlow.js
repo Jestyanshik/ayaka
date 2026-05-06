@@ -638,7 +638,7 @@ function renderRemoteConnectPage({ request }) {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>РЈРґР°Р»С‘РЅРЅРѕРµ РїРѕРґРєР»СЋС‡РµРЅРёРµ Р±СЂР°СѓР·РµСЂР°</title>
+  <title>Удаленное подключение браузера</title>
   <style>
     body { margin: 0; font-family: system-ui, sans-serif; background: #0f1720; color: #edf2f7; }
     .wrap { width: min(1400px, calc(100vw - 24px)); margin: 12px auto 24px; display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr) 320px; }
@@ -673,7 +673,7 @@ function renderRemoteConnectPage({ request }) {
     .input-card { width: min(420px, calc(100% - 24px)); background: #111827; border: 1px solid #334155; border-radius: 16px; box-shadow: 0 20px 48px rgba(0,0,0,.35); padding: 16px; display: grid; gap: 12px; }
     .input-card h3 { margin: 0; font-size: 18px; }
     .input-card p { margin: 0; font-size: 14px; }
-    .input-mode { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .input-mode { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
     .input-mode button.active { background: #4f46e5; border-color: #4f46e5; }
     .input-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     @media (max-width: 1080px) {
@@ -688,49 +688,49 @@ function renderRemoteConnectPage({ request }) {
   <div class="wrap">
     <section class="panel">
       <div class="panel-header">
-        <h1>РЈРґР°Р»С‘РЅРЅРѕРµ РїРѕРґРєР»СЋС‡РµРЅРёРµ Р±СЂР°СѓР·РµСЂР°</h1>
-        <button class="success save-inline" id="save-btn" type="button">РЎРѕС…СЂР°РЅРёС‚СЊ СЃРµСЃСЃРёСЋ</button>
+        <h1>Удаленное подключение браузера</h1>
+        <button class="success save-inline" id="save-btn" type="button">Сохранить сессию</button>
       </div>
-      <p>РћС‚РєСЂРѕР№ РѕС„РёС†РёР°Р»СЊРЅС‹Р№ HoYoLab РІ СѓРґР°Р»С‘РЅРЅРѕРј Р±СЂР°СѓР·РµСЂРµ, РІРѕР№РґРё РІ Р°РєРєР°СѓРЅС‚ РІСЂСѓС‡РЅСѓСЋ, РїСЂРѕР№РґРё РєР°РїС‡Сѓ Рё С‚РѕР»СЊРєРѕ РїРѕСЃР»Рµ СЌС‚РѕРіРѕ СЃРѕС…СЂР°РЅРё СЃРµСЃСЃРёСЋ.</p>
+      <p>Войди в аккаунт HoYoLab в удаленном браузере, чтобы мы сохранили сессию, нужную для автоматического ввода кодов.</p>
       <div class="meta">
-        <div><strong>РџРѕР»СЊР·РѕРІР°С‚РµР»СЊ:</strong> ${escapeHtml(request.userTag)}</div>
-        <div><strong>РРіСЂС‹:</strong> ${escapeHtml(gameLabels.join(', '))}</div>
-        <div><strong>РЎРµСЂРІРµСЂ:</strong> ${escapeHtml(request.server || 'РќРµ РІС‹Р±СЂР°РЅ')}</div>
+        <div><strong>Пользователь:</strong> ${escapeHtml(request.userTag)}</div>
+        <div><strong>Игры:</strong> ${escapeHtml(gameLabels.join(', '))}</div>
+        <div><strong>Сервер:</strong> ${escapeHtml(request.server || 'Не указан')}</div>
       </div>
       <div class="viewport-shell" id="viewport-shell">
-        <div class="placeholder" id="placeholder">РќР°Р¶РјРё <strong>Р—Р°РїСѓСЃС‚РёС‚СЊ СѓРґР°Р»С‘РЅРЅС‹Р№ Р±СЂР°СѓР·РµСЂ</strong>, С‡С‚РѕР±С‹ РѕС‚РєСЂС‹С‚СЊ СЃС‚СЂР°РЅРёС†Сѓ РІС…РѕРґР°.</div>
-        <img id="viewport" alt="РЈРґР°Р»С‘РЅРЅС‹Р№ Р±СЂР°СѓР·РµСЂ" hidden />
+        <div class="placeholder" id="placeholder">Нажми <strong>Запустить удаленный браузер</strong>, чтобы увидеть страницу входа.</div>
+        <img id="viewport" alt="Удаленный браузер" hidden />
         <div class="input-modal" id="input-modal" hidden>
           <div class="input-card">
             <div>
-              <h3 id="input-modal-title">Р’РІРѕРґ С‚РµРєСЃС‚Р°</h3>
-              <p id="input-modal-hint">Р’РІРµРґРё С‚РµРєСЃС‚ РІ РІС‹Р±СЂР°РЅРЅРѕРµ РїРѕР»Рµ СѓРґР°Р»С‘РЅРЅРѕРіРѕ Р±СЂР°СѓР·РµСЂР°.</p>
+              <h3 id="input-modal-title">Ввод текста</h3>
+              <p id="input-modal-hint">Введи текст и отправь его в активное поле браузера.</p>
             </div>
             <div class="input-mode">
-              <button class="active" id="modal-text-btn" type="button">РўРµРєСЃС‚</button>
+              <button class="active" id="modal-text-btn" type="button">Текст</button>
             </div>
             <input id="modal-input" type="text" autocomplete="off" />
             <div class="input-actions">
-              <button id="modal-cancel-btn" type="button">РћС‚РјРµРЅР°</button>
-              <button class="primary" id="modal-submit-btn" type="button">Р’РІРµСЃС‚Рё</button>
+              <button id="modal-cancel-btn" type="button">Отмена</button>
+              <button class="primary" id="modal-submit-btn" type="button">Ввести</button>
             </div>
           </div>
         </div>
       </div>
     </section>
     <aside class="sidebar">
-      <h2>РЈРїСЂР°РІР»РµРЅРёРµ</h2>
+      <h2>Действия</h2>
       <div class="grid">
-        <button class="primary" id="start-btn" type="button">Р—Р°РїСѓСЃС‚РёС‚СЊ СѓРґР°Р»С‘РЅРЅС‹Р№ Р±СЂР°СѓР·РµСЂ</button>
-        <button id="refresh-btn" type="button">РћР±РЅРѕРІРёС‚СЊ СЌРєСЂР°РЅ</button>
-        <button id="open-input-btn" type="button">РћС‚РєСЂС‹С‚СЊ РѕРєРЅРѕ РІРІРѕРґР°</button>
+        <button class="primary" id="start-btn" type="button">Запустить удаленный браузер</button>
+        <button id="refresh-btn" type="button">Обновить кадр</button>
+        <button id="open-input-btn" type="button">Открыть окно ввода</button>
         <div class="row">
-          <button id="back-btn" type="button">РќР°Р·Р°Рґ</button>
-          <button id="reload-btn" type="button">РџРµСЂРµР·Р°РіСЂСѓР·РёС‚СЊ</button>
+          <button id="back-btn" type="button">Назад</button>
+          <button id="reload-btn" type="button">Перезагрузить</button>
         </div>
         <div class="row">
-          <button id="scroll-up-btn" type="button">РџСЂРѕРєСЂСѓС‚РёС‚СЊ РІРІРµСЂС…</button>
-          <button id="scroll-down-btn" type="button">РџСЂРѕРєСЂСѓС‚РёС‚СЊ РІРЅРёР·</button>
+          <button id="scroll-up-btn" type="button">Прокрутить вверх</button>
+          <button id="scroll-down-btn" type="button">Прокрутить вниз</button>
         </div>
         <div class="row3">
           <button id="tab-btn" type="button">Tab</button>
@@ -738,26 +738,26 @@ function renderRemoteConnectPage({ request }) {
           <button id="backspace-btn" type="button">Backspace</button>
         </div>
         <div class="small">
-          <strong>РџРѕСЃР»РµРґРѕРІР°С‚РµР»СЊРЅРѕСЃС‚СЊ РґРµР№СЃС‚РІРёР№:</strong>
-                    <ol class="tips">
-            <li>РќР°Р¶РјРё <strong>Р—Р°РїСѓСЃС‚РёС‚СЊ СѓРґР°Р»С‘РЅРЅС‹Р№ Р±СЂР°СѓР·РµСЂ</strong>.</li>
-            <li>Если открылся экран наград, нажми на область <strong>Day 1</strong> или на кнопку входа, чтобы появилось окно авторизации.</li>
-            <li>РќР°Р¶РјРё РЅР° РїРѕР»Рµ Р»РѕРіРёРЅР° РёР»Рё РїР°СЂРѕР»СЏ РЅР° СЃРєСЂРёРЅС€РѕС‚Рµ, С‡С‚РѕР±С‹ РїРѕСЃС‚Р°РІРёС‚СЊ РєСѓСЂСЃРѕСЂ РІ РЅСѓР¶РЅРѕРµ РјРµСЃС‚Рѕ.</li>
-            <li>РџРѕСЃР»Рµ СЌС‚РѕРіРѕ РЅР°Р¶РјРё <strong>РћС‚РєСЂС‹С‚СЊ РѕРєРЅРѕ РІРІРѕРґР°</strong> Рё РІРІРµРґРё С‚РµРєСЃС‚ РІ РїРѕСЏРІРёРІС€РµРјСЃСЏ РѕРєРЅРµ.</li>
-            <li>РџРѕСЃР»Рµ СѓСЃРїРµС€РЅРѕРіРѕ РІС…РѕРґР° РЅР°Р¶РјРё <strong>РЎРѕС…СЂР°РЅРёС‚СЊ СЃРµСЃСЃРёСЋ</strong>.</li>
+          <strong>Порядок действий:</strong>
+          <ol class="tips">
+            <li>Нажми <strong>Запустить удаленный браузер</strong>.</li>
+            <li>Когда открылся экран наград, нажми на область <strong>Day 1</strong> или на кнопку входа, чтобы появилось окно авторизации.</li>
+            <li>Нажми на поле логина или пароля на скриншоте, чтобы открыть ввод в новом окне.</li>
+            <li>Чтобы двинуть слайдер, нажмите ПКМ по слайдеру и затем ЛКМ по месту куда хотите подвинуть слайдер.</li>
+            <li>После входа нажми <strong>Сохранить сессию</strong>.</li>
           </ol>
         </div>
         <div class="small">
-          <strong>РџРѕРґСЃРєР°Р·РєРё:</strong>
+          <strong>Подсказки:</strong>
           <ul class="tips">
-            <li>РћРєРЅРѕ РІРІРѕРґР° РјРѕР¶РЅРѕ РѕС‚РєСЂС‹С‚СЊ РІ Р»СЋР±РѕР№ РјРѕРјРµРЅС‚ РєРЅРѕРїРєРѕР№ <strong>РћС‚РєСЂС‹С‚СЊ РѕРєРЅРѕ РІРІРѕРґР°</strong>, РґР°Р¶Рµ РµСЃР»Рё popup РїРѕСЃР»Рµ РєР»РёРєР° РЅРµ РїРѕСЏРІРёР»СЃСЏ СЃР°Рј.</li>
-            <li>Р•СЃР»Рё РїРѕСЃР»Рµ РєР»РёРєР° РєСѓСЂСЃРѕСЂ, РїРѕС…РѕР¶Рµ, РЅРµ РїРѕРїР°Р» РІ РїРѕР»Рµ, РїРѕРїСЂРѕР±СѓР№ РЅР°Р¶Р°С‚СЊ С‚РѕС‡РЅРµРµ Рё Р·Р°С‚РµРј РѕС‚РєСЂРѕР№ РѕРєРЅРѕ РІРІРѕРґР° РІСЂСѓС‡РЅСѓСЋ.</li>
-            <li>РљРЅРѕРїРєРё <strong>Tab</strong>, <strong>Enter</strong> Рё <strong>Backspace</strong> РїРѕРјРѕРіР°СЋС‚, РµСЃР»Рё СЌР»РµРјРµРЅС‚С‹ РЅР° СЃС‚СЂР°РЅРёС†Рµ РїР»РѕС…Рѕ Р»РѕРІСЏС‚ РєР»РёРє.</li>
-            <li>Р•СЃР»Рё РѕРєРЅРѕ Р°РІС‚РѕСЂРёР·Р°С†РёРё РЅРµ РїРѕРјРµС‰Р°РµС‚СЃСЏ, РёСЃРїРѕР»СЊР·СѓР№ РїСЂРѕРєСЂСѓС‚РєСѓ.</li>
-            <li>РЎРѕС…СЂР°РЅСЏС‚СЊ СЃРµСЃСЃРёСЋ РЅСѓР¶РЅРѕ С‚РѕР»СЊРєРѕ РїРѕСЃР»Рµ С‚РѕРіРѕ, РєР°Рє РІРёРґРЅРѕ, С‡С‚Рѕ С‚С‹ СѓР¶Рµ РІРѕС€С‘Р» РІ HoYoLab.</li>
+            <li>Если поле уже выделено и новое окно не открылось, нажми <strong>Открыть окно ввода</strong>, чтобы открыть popup вручную.</li>
+            <li>Если видишь экран наград, награды, но входа в аккаунт нет, сначала открой окно авторизации.</li>
+            <li>Кнопки <strong>Tab</strong>, <strong>Enter</strong> и <strong>Backspace</strong> помогают, если курсор уже стоит в нужном поле.</li>
+            <li>Если окно не обновилось, нажми обновление.</li>
+            <li>Сохраненная сессия будет работать только для тех игр, что ты выбрал в HoYoLab.</li>
           </ul>
         </div>
-        <div class="status" id="status">РћР¶РёРґР°РЅРёРµ Р·Р°РїСѓСЃРєР°.</div>
+        <div class="status" id="status">Ожидаю запуска.</div>
       </div>
     </aside>
   </div>
@@ -794,8 +794,8 @@ function renderRemoteConnectPage({ request }) {
     }
 
     function setInputMode() {
-      modalTitle.textContent = 'Р’РІРѕРґ С‚РµРєСЃС‚Р°';
-      modalHint.textContent = 'РўРµРєСЃС‚ Р±СѓРґРµС‚ РІРІРµРґС‘РЅ РІ С‚РµРєСѓС‰РµРµ Р°РєС‚РёРІРЅРѕРµ РїРѕР»Рµ СѓРґР°Р»С‘РЅРЅРѕРіРѕ Р±СЂР°СѓР·РµСЂР°.';
+      modalTitle.textContent = 'Ввод текста';
+      modalHint.textContent = 'Введи текст и отправь его в активное поле браузера.';
       modalInput.type = 'text';
       modalTextBtn.classList.add('active');
     }
@@ -808,7 +808,6 @@ function renderRemoteConnectPage({ request }) {
         modalInput.focus();
         modalInput.select();
       }, 0);
-    }, 0);
     }
 
     async function api(path, options = {}) {
@@ -850,14 +849,14 @@ function renderRemoteConnectPage({ request }) {
           viewport.hidden = false;
           viewport.src = '/redeem/connect/' + token + '/screenshot?ts=' + Date.now();
         }
-        setStatus('РЎС‚Р°С‚СѓСЃ: ' + (state.started ? 'Р°РєС‚РёРІРµРЅ' : 'РѕР¶РёРґР°РЅРёРµ') + '\\nURL: ' + (state.url || 'РЅРµ Р·Р°РіСЂСѓР¶РµРЅ') + '\\nР—Р°РіРѕР»РѕРІРѕРє: ' + (state.title || 'РЅРµРёР·РІРµСЃС‚РЅРѕ'));
+        setStatus('Статус: ' + (state.started ? 'запущен' : 'ожидание') + '\nURL: ' + (state.url || 'не открыт') + '\nСтраница: ' + (state.title || 'неизвестно'));
       } finally {
         refreshInFlight = false;
       }
     }
 
     async function startSession() {
-      setStatus('Р—Р°РїСѓСЃРєР°СЋ СѓРґР°Р»С‘РЅРЅС‹Р№ Р±СЂР°СѓР·РµСЂ...');
+      setStatus('Запуск удаленного браузера...');
       await api('/redeem/connect/' + token + '/start', { method: 'POST' });
       await refreshState();
       if (!pollTimer) {
@@ -928,7 +927,7 @@ function renderRemoteConnectPage({ request }) {
         const shouldOpenModal = Boolean(hitField.editable || focusedField.editable);
 
         if (shouldOpenModal) {
-          showInputModal(focusedField.editable ? focusedField : hitField);
+          showInputModal();
         } else {
           hideInputModal();
         }
@@ -977,7 +976,7 @@ function renderRemoteConnectPage({ request }) {
     document.getElementById('modal-submit-btn').addEventListener('click', () => {
       const text = modalInput.value;
       if (!text) {
-        setStatus('РЎРЅР°С‡Р°Р»Р° РІРІРµРґРё С‚РµРєСЃС‚.');
+        setStatus('Введите текст перед отправкой.');
         return;
       }
       runAction('type', { text }).then(() => {
@@ -1001,9 +1000,9 @@ function renderRemoteConnectPage({ request }) {
     });
     document.getElementById('save-btn').addEventListener('click', async () => {
       try {
-        setStatus('РЎРѕС…СЂР°РЅСЏСЋ СЃРµСЃСЃРёСЋ...');
+        setStatus('Сохраняю сессию...');
         const result = await api('/redeem/connect/' + token + '/finalize', { method: 'POST' });
-        setStatus(result.message || 'Session saved.');
+        setStatus(result.message || 'Сессия сохранена.');
       } catch (error) {
         setStatus(error.message);
       }
@@ -1039,14 +1038,20 @@ function renderRemoteConnectPage({ request }) {
         return;
       }
 
-      ensureDragStarted(pointerStart)
-        .then(() => queueDragMove(pointerLast))
-        .catch((error) => setStatus(error.message));
+      if (!dragGestureActive) {
+        dragGestureActive = true;
+        ensureDragStarted(pointerStart).catch((error) => setStatus(error.message));
+        return;
+      }
+
+      queueDragMove(pointerLast).catch((error) => setStatus(error.message));
     });
     viewport.addEventListener('pointerup', (event) => {
       if (!pointerStart) {
         return;
       }
+
+      viewport.releasePointerCapture(event.pointerId);
       const rect = viewport.getBoundingClientRect();
       const scaleX = viewportSize.width / rect.width;
       const scaleY = viewportSize.height / rect.height;
@@ -1120,11 +1125,12 @@ function renderRemoteConnectPage({ request }) {
 </html>`;
 }
 
+
 export function registerRedeemConnectRoutes(app) {
   app.get('/redeem/connect/:token', async (req, res) => {
     const request = await getConnectRequest(req.params.token);
     if (!request) {
-      res.status(410).send('Р­С‚Р° СЃСЃС‹Р»РєР° СѓРґР°Р»С‘РЅРЅРѕРіРѕ РїРѕРґРєР»СЋС‡РµРЅРёСЏ РЅРµРґРµР№СЃС‚РІРёС‚РµР»СЊРЅР° РёР»Рё СѓР¶Рµ РёСЃС‚РµРєР»Р°.');
+      res.status(410).send('Эта ссылка удаленного подключения недействительна или уже истекла.');
       return;
     }
 
@@ -1134,7 +1140,7 @@ export function registerRedeemConnectRoutes(app) {
   app.post('/redeem/connect/:token/start', async (req, res) => {
     const request = await getConnectRequest(req.params.token);
     if (!request) {
-      res.status(410).json({ error: 'Р­С‚Р° СЃСЃС‹Р»РєР° СѓРґР°Р»С‘РЅРЅРѕРіРѕ РїРѕРґРєР»СЋС‡РµРЅРёСЏ РЅРµРґРµР№СЃС‚РІРёС‚РµР»СЊРЅР° РёР»Рё СѓР¶Рµ РёСЃС‚РµРєР»Р°.' });
+      res.status(410).json({ error: 'Эта ссылка удаленного подключения недействительна или уже истекла.' });
       return;
     }
 
@@ -1155,7 +1161,7 @@ export function registerRedeemConnectRoutes(app) {
   app.get('/redeem/connect/:token/state', async (req, res) => {
     const request = await getConnectRequest(req.params.token);
     if (!request) {
-      res.status(410).json({ error: 'Р­С‚Р° СЃСЃС‹Р»РєР° СѓРґР°Р»С‘РЅРЅРѕРіРѕ РїРѕРґРєР»СЋС‡РµРЅРёСЏ РЅРµРґРµР№СЃС‚РІРёС‚РµР»СЊРЅР° РёР»Рё СѓР¶Рµ РёСЃС‚РµРєР»Р°.' });
+      res.status(410).json({ error: 'Эта ссылка удаленного подключения недействительна или уже истекла.' });
       return;
     }
 
@@ -1176,14 +1182,14 @@ export function registerRedeemConnectRoutes(app) {
   app.get('/redeem/connect/:token/screenshot', async (req, res) => {
     const request = await getConnectRequest(req.params.token);
     if (!request) {
-      res.status(410).send('Р­С‚Р° СЃСЃС‹Р»РєР° СѓРґР°Р»С‘РЅРЅРѕРіРѕ РїРѕРґРєР»СЋС‡РµРЅРёСЏ РЅРµРґРµР№СЃС‚РІРёС‚РµР»СЊРЅР° РёР»Рё СѓР¶Рµ РёСЃС‚РµРєР»Р°.');
+      res.status(410).send('Эта ссылка удаленного подключения недействительна или уже истекла.');
       return;
     }
 
     const session = remoteBrowserSessions.get(req.params.token);
     const page = getRemoteBrowserPage(session);
     if (!page) {
-      res.status(409).send('РЈРґР°Р»С‘РЅРЅР°СЏ Р±СЂР°СѓР·РµСЂРЅР°СЏ СЃРµСЃСЃРёСЏ РµС‰С‘ РЅРµ Р·Р°РїСѓС‰РµРЅР°.');
+      res.status(409).send('Удаленная браузерная сессия еще не запущена.');
       return;
     }
 
@@ -1204,14 +1210,14 @@ export function registerRedeemConnectRoutes(app) {
   app.post('/redeem/connect/:token/action', async (req, res) => {
     const request = await getConnectRequest(req.params.token);
     if (!request) {
-      res.status(410).json({ error: 'Р­С‚Р° СЃСЃС‹Р»РєР° СѓРґР°Р»С‘РЅРЅРѕРіРѕ РїРѕРґРєР»СЋС‡РµРЅРёСЏ РЅРµРґРµР№СЃС‚РІРёС‚РµР»СЊРЅР° РёР»Рё СѓР¶Рµ РёСЃС‚РµРєР»Р°.' });
+      res.status(410).json({ error: 'Эта ссылка удаленного подключения недействительна или уже истекла.' });
       return;
     }
 
     const session = remoteBrowserSessions.get(req.params.token);
     const page = getRemoteBrowserPage(session);
     if (!page) {
-      res.status(409).json({ error: 'РЈРґР°Р»С‘РЅРЅР°СЏ Р±СЂР°СѓР·РµСЂРЅР°СЏ СЃРµСЃСЃРёСЏ РµС‰С‘ РЅРµ Р·Р°РїСѓС‰РµРЅР°.' });
+      res.status(409).json({ error: 'Удаленная браузерная сессия еще не запущена.' });
       return;
     }
 
@@ -1281,7 +1287,7 @@ export function registerRedeemConnectRoutes(app) {
           await page.goBack({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
           break;
         default:
-          res.status(400).json({ error: 'РќРµРїРѕРґРґРµСЂР¶РёРІР°РµРјРѕРµ РґРµР№СЃС‚РІРёРµ.' });
+          res.status(400).json({ error: 'Неподдерживаемое действие.' });
           return;
       }
 
@@ -1300,14 +1306,14 @@ export function registerRedeemConnectRoutes(app) {
   app.post('/redeem/connect/:token/finalize', async (req, res) => {
     const request = await getConnectRequest(req.params.token);
     if (!request) {
-      res.status(410).json({ error: 'Р­С‚Р° СЃСЃС‹Р»РєР° СѓРґР°Р»С‘РЅРЅРѕРіРѕ РїРѕРґРєР»СЋС‡РµРЅРёСЏ РЅРµРґРµР№СЃС‚РІРёС‚РµР»СЊРЅР° РёР»Рё СѓР¶Рµ РёСЃС‚РµРєР»Р°.' });
+      res.status(410).json({ error: 'Эта ссылка удаленного подключения недействительна или уже истекла.' });
       return;
     }
 
     const session = remoteBrowserSessions.get(req.params.token);
     const page = getRemoteBrowserPage(session);
     if (!session || !page) {
-      res.status(409).json({ error: 'РЈРґР°Р»С‘РЅРЅР°СЏ Р±СЂР°СѓР·РµСЂРЅР°СЏ СЃРµСЃСЃРёСЏ РµС‰С‘ РЅРµ Р·Р°РїСѓС‰РµРЅР°.' });
+      res.status(409).json({ error: 'Удаленная браузерная сессия еще не запущена.' });
       return;
     }
 
@@ -1347,7 +1353,7 @@ export function registerRedeemConnectRoutes(app) {
       logToFile(`Remote browser connect completed for ${getConnectActorLabel(request)}: ${request.accountAlias} (${request.games.join(',')})`).catch(() => {});
       res.json({
         ok: true,
-        message: 'РЎРµСЃСЃРёСЏ СѓСЃРїРµС€РЅРѕ СЃРѕС…СЂР°РЅРµРЅР°. Р­С‚Сѓ СЃС‚СЂР°РЅРёС†Сѓ РјРѕР¶РЅРѕ Р·Р°РєСЂС‹С‚СЊ Рё РІРµСЂРЅСѓС‚СЊСЃСЏ РІ Discord.',
+        message: 'Сессия успешно сохранена. Эту страницу можно закрыть и вернуться в Discord.',
       });
     } catch (error) {
       await mutateConnectRequest(req.params.token, (draft) => {
