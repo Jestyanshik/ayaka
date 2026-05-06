@@ -8,8 +8,6 @@
     "start": "node src/index.js",
     "test": "echo \"Error: no test specified\" && exit 1",
     "redeem:login": "node src/redeemer-login.js",
-    "redeem:helper": "node src/redeemer-helper.js",
-    "redeem:helper:bundle": "powershell -ExecutionPolicy Bypass -File scripts/Build-RedeemHelperBundle.ps1",
     "redeem:accounts": "node src/redeemer-accounts.js",
     "redeem:probe": "node src/redeemer-probe.js",
     "redeem:sniff": "node src/redeemer-sniff.js"

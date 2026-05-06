@@ -19,8 +19,7 @@ import { buildGameJobs, getAllGameDefinitions, getGameByAlias } from './gameCata
 import { probeRedeemCode } from './redeemer-probe.js';
 import { previewRecentRedditPost } from './redditParser.js';
 import {
-  buildRedeemConnectUrl,
-  buildRedeemHelperDownloadUrl,
+  buildRedeemConnectUrl,
   createRedeemConnectRequest,
 } from './redeemer/connectFlow.js';
 import { getRedeemGame, getRedeemServer } from './redeemer/constants.js';
@@ -362,33 +361,20 @@ async function handleAddValidationAccountCommand(message, args, logToFile) {
   });
 
   const connectUrl = buildRedeemConnectUrl(request.token);
-  const helperDownloadUrl = buildRedeemHelperDownloadUrl();
-  const helperCommand = `Start-RedeemHelper.cmd "${connectUrl}"`;
 
   logToFile(`Validation redeem account connect link created: alias=${alias} games=${uniqueGames.join(',')} server=${server.label}`);
   await sendAdminResponse(
     message,
     [
-      `Ссылка для подключения validation account (${server.label}):`,
+      `\u0421\u0441\u044b\u043b\u043a\u0430 \u0434\u043b\u044f \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u044f validation account (${server.label}):`,
       connectUrl,
       '',
       `Alias: ${alias}`,
-      `Игры: ${gameLabels.join(', ')}`,
+      `\u0418\u0433\u0440\u044b: ${gameLabels.join(', ')}`,
       '',
-      'Скачать helper:',
-      helperDownloadUrl,
-      '',
-      'Краткая инструкция:',
-      '1. Скачайте и распакуйте `redeem-helper-windows.zip`.',
-      '2. Запустите `Start-RedeemHelper.cmd` двойным кликом.',
-      '3. Вставьте ссылку подключения, когда helper её попросит.',
-      '4. Откроется браузер. Войдите в HoYoLab и пройдите капчу, если она появится.',
-      '5. Дождитесь, пока helper сам зашифрует и отправит сессию.',
-      '',
-      'Команда для продвинутого запуска:',
-      `\`${helperCommand}\``,
-      'Ссылка одноразовая и действует 15 минут.',
-      'Этот аккаунт будет сохранён как validation account и не привяжется к вашему Discord-пользователю.',
+      '\u041e\u0442\u043a\u0440\u043e\u0439 \u0441\u0441\u044b\u043b\u043a\u0443 \u0432 \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u0435 \u0438 \u0432\u043e\u0439\u0434\u0438 \u0432 HoYoLab \u0447\u0435\u0440\u0435\u0437 \u0443\u0434\u0430\u043b\u0451\u043d\u043d\u044b\u0439 \u0431\u0440\u0430\u0443\u0437\u0435\u0440.',
+      '\u0421\u0441\u044b\u043b\u043a\u0430 \u043e\u0434\u043d\u043e\u0440\u0430\u0437\u043e\u0432\u0430\u044f \u0438 \u0434\u0435\u0439\u0441\u0442\u0432\u0443\u0435\u0442 15 \u043c\u0438\u043d\u0443\u0442.',
+      '\u042d\u0442\u043e\u0442 \u0430\u043a\u043a\u0430\u0443\u043d\u0442 \u0431\u0443\u0434\u0435\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d \u043a\u0430\u043a validation account \u0438 \u043d\u0435 \u043f\u0440\u0438\u0432\u044f\u0436\u0435\u0442\u0441\u044f \u043a \u0432\u0430\u0448\u0435\u043c\u0443 Discord-\u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u0442\u0435\u043b\u044e.',
     ].join('\n'),
   );
 }

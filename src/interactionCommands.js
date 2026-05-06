@@ -7,9 +7,7 @@ import { botConfig } from './config.js';
 import { logUserAction } from './logger.js';
 import * as CONSTS from './consts.js';
 import {
-  buildRedeemConnectUrl,
-  buildRedeemRemoteConnectUrl,
-  buildRedeemHelperDownloadUrl,
+  buildRedeemConnectUrl,
   createRedeemConnectRequest,
 } from './redeemer/connectFlow.js';
 import { listRedeemerAccounts } from './redeemer/accountStore.js';
@@ -127,7 +125,7 @@ export async function handleSubscribeInteraction({ interaction, logToFile }) {
 
   if (!hasExplicitOptions && !currentRow) {
     await interaction.editReply({
-      content: '������ �� ��������. �������� ���� �� ���� ����� � /subscribe.',
+      content: 'пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ. пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅ /subscribe.',
     });
     return;
   }
@@ -167,14 +165,14 @@ export async function handleSubscribeInteraction({ interaction, logToFile }) {
     if (!hasLinkedRedeemerAccount) {
       connectHint = [
         '',
-        `<@${interaction.user.id}>, ��� Auto_Check_In / Auto_Code_Redemption ������� ����� ��������� HoYoverse ������� ����� \`/redeem-connect\`.`,
+        `<@${interaction.user.id}>, пїЅпїЅпїЅ Auto_Check_In / Auto_Code_Redemption пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ HoYoverse пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ \`/redeem-connect\`.`,
       ].join('\n');
     }
   }
 
   await interaction.editReply({
     content: [
-      '��������� �������� ���������.',
+      'пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ.',
       `Code_Notifications_GI: ${nextCodeNotificationsGI}`,
       `Code_Notifications_HSR: ${nextCodeNotificationsHSR}`,
       `Code_Notifications_ZZZ: ${nextCodeNotificationsZZZ}`,
@@ -222,7 +220,7 @@ export async function handleCodeInteraction({
 
   const hasAnyInput = inputs.some(({ raw }) => Boolean(raw));
   if (!hasAnyInput) {
-    await interaction.editReply('Выберите хотя бы одно поле.');
+    await interaction.editReply('Р’С‹Р±РµСЂРёС‚Рµ С…РѕС‚СЏ Р±С‹ РѕРґРЅРѕ РїРѕР»Рµ.');
     return;
   }
 
@@ -235,7 +233,7 @@ export async function handleCodeInteraction({
     }
 
     if (input.raw.length >= 200) {
-      await interaction.editReply('Слишком большой ввод. Держите каждое поле короче 200 символов.');
+      await interaction.editReply('РЎР»РёС€РєРѕРј Р±РѕР»СЊС€РѕР№ РІРІРѕРґ. Р”РµСЂР¶РёС‚Рµ РєР°Р¶РґРѕРµ РїРѕР»Рµ РєРѕСЂРѕС‡Рµ 200 СЃРёРјРІРѕР»РѕРІ.');
       return;
     }
 
@@ -249,7 +247,7 @@ export async function handleCodeInteraction({
 
     const validation = validatePromoCodes(codes);
     if (!validation.valid) {
-      await interaction.editReply(`Некоторые коды не прошли валидацию: ${validation.invalidCodes.join(', ')}`);
+      await interaction.editReply(`РќРµРєРѕС‚РѕСЂС‹Рµ РєРѕРґС‹ РЅРµ РїСЂРѕС€Р»Рё РІР°Р»РёРґР°С†РёСЋ: ${validation.invalidCodes.join(', ')}`);
       return;
     }
 
@@ -274,13 +272,13 @@ export async function handleCodeInteraction({
   }
 
   if (publishedSummaries.length === 0 && rejectedSummaries.length === 0) {
-    await interaction.editReply('Коды не найдены.');
+    await interaction.editReply('РљРѕРґС‹ РЅРµ РЅР°Р№РґРµРЅС‹.');
     return;
   }
 
   const lines = [];
   if (publishedSummaries.length > 0) {
-    lines.push('Опубликованы:');
+    lines.push('РћРїСѓР±Р»РёРєРѕРІР°РЅС‹:');
     lines.push(...publishedSummaries);
   }
 
@@ -288,7 +286,7 @@ export async function handleCodeInteraction({
     if (lines.length > 0) {
       lines.push('');
     }
-    lines.push('Отклонены после проверки:');
+    lines.push('РћС‚РєР»РѕРЅРµРЅС‹ РїРѕСЃР»Рµ РїСЂРѕРІРµСЂРєРё:');
     lines.push(...rejectedSummaries);
   }
 
@@ -371,78 +369,27 @@ export async function handleRedeemConnectInteraction({ interaction }) {
   });
 
   const connectUrl = buildRedeemConnectUrl(request.token);
-  const helperDownloadUrl = buildRedeemHelperDownloadUrl();
-  const helperCommand = `Start-RedeemHelper.cmd "${connectUrl}"`;
 
   await interaction.editReply({
     content: [
-      `Ссылка для подключения аккаунта (${server.label}):`,
+      `\u0421\u0441\u044b\u043b\u043a\u0430 \u043d\u0430 \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u0435 \u0430\u043a\u043a\u0430\u0443\u043d\u0442\u0430 (${server.label}):`,
       connectUrl,
-      '',
-      `Игры: ${gameLabels.join(', ')}`,
-      '',
-      'Скачать helper:',
-      helperDownloadUrl,
-      '',
-      'Краткая инструкция:',
-      '1. Скачайте и распакуйте `redeem-helper-windows.zip`.',
-      '2. Запустите `Start-RedeemHelper.cmd` двойным кликом.',
-      '3. Вставьте ссылку подключения, когда helper её попросит.',
-      '4. Откроется браузер. Войдите на официальной странице HoYoverse и пройдите капчу, если она появится.',
-      '5. Дождитесь, пока helper сам зашифрует и отправит сессию.',
-      '',
-      'Команда для продвинутого запуска:',
-      `\`${helperCommand}\``,
-      'Ссылка одноразовая и действует 15 минут.',
-      'Бот сохраняет только зашифрованные cookies сессии.',
-    ].join('\n'),
-  });
-}
-
-export async function handleRedeemConnectRemoteInteraction({ interaction }) {
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-
-  const serverKey = interaction.options.getString('server', true).trim().toLowerCase();
-  const requestedGames = [
-    interaction.options.getBoolean('genshin') ? 'genshin' : '',
-    interaction.options.getBoolean('hsr') ? 'hsr' : '',
-    interaction.options.getBoolean('zzz') ? 'zzz' : '',
-  ].filter(Boolean);
-  const server = getRedeemServer(serverKey);
-  const games = requestedGames.length > 0 ? requestedGames : ['genshin'];
-  const loginGame = games[0];
-  const gameLabels = games.map((gameKey) => getRedeemGame(gameKey).label);
-
-  const request = await createRedeemConnectRequest({
-    userId: interaction.user.id,
-    userTag: interaction.user.username || interaction.user.tag,
-    game: loginGame,
-    games,
-    server: server.label,
-  });
-
-  const remoteConnectUrl = buildRedeemRemoteConnectUrl(request.token);
-
-  await interaction.editReply({
-    content: [
-      `\u0421\u0441\u044b\u043b\u043a\u0430 \u043d\u0430 \u0443\u0434\u0430\u043b\u0451\u043d\u043d\u043e\u0435 \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u0435 \u0430\u043a\u043a\u0430\u0443\u043d\u0442\u0430 (${server.label}):`,
-      remoteConnectUrl,
       '',
       `\u0418\u0433\u0440\u044b: ${gameLabels.join(', ')}`,
       '',
       '\u041a\u0430\u043a \u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u0442\u044c\u0441\u044f:',
       '1. \u041e\u0442\u043a\u0440\u043e\u0439 \u0441\u0441\u044b\u043b\u043a\u0443 \u0432 \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u0435.',
       '2. \u041d\u0430\u0436\u043c\u0438 "\u0417\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u044c \u0443\u0434\u0430\u043b\u0451\u043d\u043d\u044b\u0439 \u0431\u0440\u0430\u0443\u0437\u0435\u0440".',
-      '3. \u0415\u0441\u043b\u0438 \u043e\u0442\u043a\u0440\u043e\u0435\u0442\u0441\u044f \u044d\u043a\u0440\u0430\u043d \u043d\u0430\u0433\u0440\u0430\u0434, \u043d\u0430\u0436\u043c\u0438 \u043d\u0430 \u043e\u0431\u043b\u0430\u0441\u0442\u044c \u0432\u0440\u043e\u0434\u0435 "Day 1" \u0438\u043b\u0438 \u043d\u0430 \u043a\u043d\u043e\u043f\u043a\u0443 \u0432\u0445\u043e\u0434\u0430, \u0447\u0442\u043e\u0431\u044b \u043f\u043e\u044f\u0432\u0438\u043b\u043e\u0441\u044c \u043e\u043a\u043d\u043e \u0430\u0432\u0442\u043e\u0440\u0438\u0437\u0430\u0446\u0438\u0438.',
+      '3. \u0415\u0441\u043b\u0438 \u043e\u0442\u043a\u0440\u044b\u043b\u0441\u044f \u044d\u043a\u0440\u0430\u043d \u043d\u0430\u0433\u0440\u0430\u0434, \u043d\u0430\u0436\u043c\u0438 \u043d\u0430 \u043e\u0431\u043b\u0430\u0441\u0442\u044c "Day 1" \u0438\u043b\u0438 \u043d\u0430 \u043a\u043d\u043e\u043f\u043a\u0443 \u0432\u0445\u043e\u0434\u0430, \u0447\u0442\u043e\u0431\u044b \u043f\u043e\u044f\u0432\u0438\u043b\u043e\u0441\u044c \u043e\u043a\u043d\u043e \u0430\u0432\u0442\u043e\u0440\u0438\u0437\u0430\u0446\u0438\u0438.',
       '4. \u041d\u0430\u0436\u043c\u0438 \u043d\u0430 \u043f\u043e\u043b\u0435 \u043b\u043e\u0433\u0438\u043d\u0430 \u0438\u043b\u0438 \u043f\u0430\u0440\u043e\u043b\u044f \u043f\u0440\u044f\u043c\u043e \u043d\u0430 \u0441\u043a\u0440\u0438\u043d\u0448\u043e\u0442\u0435 \u0438 \u0432\u0432\u0435\u0434\u0438 \u0434\u0430\u043d\u043d\u044b\u0435 \u0432\u043e \u0432\u0441\u043f\u043b\u044b\u0432\u0430\u044e\u0449\u0435\u043c \u043e\u043a\u043d\u0435.',
-      '5. \u041f\u0440\u043e\u0439\u0434\u0438 \u043a\u0430\u043f\u0447\u0443 \u0432\u0440\u0443\u0447\u043d\u0443\u044e. \u0427\u0442\u043e\u0431\u044b \u0434\u0432\u0438\u043d\u0443\u0442\u044c \u0441\u043b\u0430\u0439\u0434\u0435\u0440, \u043d\u0430\u0436\u043c\u0438 \u041f\u041a\u041c \u043f\u043e \u0441\u043b\u0430\u0439\u0434\u0435\u0440\u0443 \u0438 \u0437\u0430\u0442\u0435\u043c \u041b\u041a\u041c \u043f\u043e \u043c\u0435\u0441\u0442\u0443, \u043a\u0443\u0434\u0430 \u0445\u043e\u0447\u0435\u0448\u044c \u043f\u043e\u0434\u0432\u0438\u043d\u0443\u0442\u044c \u0441\u043b\u0430\u0439\u0434\u0435\u0440.',
-      '6. \u041a\u043e\u0433\u0434\u0430 \u0432\u0445\u043e\u0434 \u0437\u0430\u0432\u0435\u0440\u0448\u0451\u043d, \u043d\u0430\u0436\u043c\u0438 "\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0441\u0435\u0441\u0441\u0438\u044e".',
+      '5. \u041a\u043e\u0433\u0434\u0430 \u0432\u0445\u043e\u0434 \u0437\u0430\u0432\u0435\u0440\u0448\u0451\u043d, \u043d\u0430\u0436\u043c\u0438 "\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0441\u0435\u0441\u0441\u0438\u044e".',
       '',
-      '\u0412\u0430\u0436\u043d\u043e: \u043f\u0430\u0440\u043e\u043b\u044c \u043d\u0435 \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u0435\u0442\u0441\u044f. \u0411\u043e\u0442 \u0445\u0440\u0430\u043d\u0438\u0442 \u0442\u043e\u043b\u044c\u043a\u043e \u0437\u0430\u0448\u0438\u0444\u0440\u043e\u0432\u0430\u043d\u043d\u044b\u0435 cookies \u0441\u0435\u0441\u0441\u0438\u0438.',
       '\u0421\u0441\u044b\u043b\u043a\u0430 \u043e\u0434\u043d\u043e\u0440\u0430\u0437\u043e\u0432\u0430\u044f \u0438 \u0434\u0435\u0439\u0441\u0442\u0432\u0443\u0435\u0442 15 \u043c\u0438\u043d\u0443\u0442.',
+      '\u0411\u043e\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u0435\u0442 \u0442\u043e\u043b\u044c\u043a\u043e \u0437\u0430\u0448\u0438\u0444\u0440\u043e\u0432\u0430\u043d\u043d\u044b\u0435 cookies \u0441\u0435\u0441\u0441\u0438\u0438.',
     ].join('\n'),
   });
 }
+
 export async function handleCurrentCodesInteraction({ interaction }) {
   await interaction.deferReply();
 
@@ -458,7 +405,7 @@ export async function handleCurrentCodesInteraction({ interaction }) {
   const rows = await config.fetcher();
   if (rows.length === 0) {
     await interaction.editReply({
-      content: `Для ${config.label} сейчас нет кодов со статусом Active = TRUE.`,
+      content: `Р”Р»СЏ ${config.label} СЃРµР№С‡Р°СЃ РЅРµС‚ РєРѕРґРѕРІ СЃРѕ СЃС‚Р°С‚СѓСЃРѕРј Active = TRUE.`,
     });
     return;
   }
@@ -516,10 +463,7 @@ export async function dispatchInteractionCommand({
       return true;
     case 'redeem-connect':
       await handleRedeemConnectInteraction({ interaction });
-      return true;
-    case 'redeem-connect-remote':
-      await handleRedeemConnectRemoteInteraction({ interaction });
-      return true;
+      return true;
     case 'current_codes':
       await handleCurrentCodesInteraction({ interaction });
       return true;
@@ -527,5 +471,4 @@ export async function dispatchInteractionCommand({
       return false;
   }
 }
-
 

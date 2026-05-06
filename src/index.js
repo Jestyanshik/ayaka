@@ -152,12 +152,12 @@ function buildLoginPage(errorMessage = '') {
 <body>
   <form class="card" method="post" action="/login">
     <h1>Ayaka Web</h1>
-    <p>Введите пароль для доступа к веб-интерфейсу.</p>
+    <p>Р’РІРµРґРёС‚Рµ РїР°СЂРѕР»СЊ РґР»СЏ РґРѕСЃС‚СѓРїР° Рє РІРµР±-РёРЅС‚РµСЂС„РµР№СЃСѓ.</p>
     ${errorMessage ? `<div class="error">${escapeHtml(errorMessage)}</div>` : ''}
-    <label>Пароль
+    <label>РџР°СЂРѕР»СЊ
       <input type="password" name="password" autocomplete="current-password" required>
     </label>
-    <button type="submit">Войти</button>
+    <button type="submit">Р’РѕР№С‚Рё</button>
   </form>
 </body>
 </html>`;
@@ -168,12 +168,7 @@ function buildHomePage() {
     {
       title: 'Log Viewer',
       href: logViewerConfig.path,
-      description: 'Просмотр логов с потоками Main и Promo Redeem.',
-    },
-    {
-      title: 'Redeem Helper Download',
-      href: '/redeem/helper/windows',
-      description: 'Скачать Windows helper для ручного логина и загрузки зашифрованных cookies.',
+      description: 'РџСЂРѕСЃРјРѕС‚СЂ Р»РѕРіРѕРІ СЃ РїРѕС‚РѕРєР°РјРё Main Рё Promo Redeem.',
     },
   ];
 
@@ -207,10 +202,10 @@ function buildHomePage() {
     <section class="topbar">
       <div>
         <h1>Ayaka Web</h1>
-        <p>Админская стартовая страница веб-интерфейса на ${escapeHtml(webConfig.publicBaseUrl)}.</p>
+        <p>РђРґРјРёРЅСЃРєР°СЏ СЃС‚Р°СЂС‚РѕРІР°СЏ СЃС‚СЂР°РЅРёС†Р° РІРµР±-РёРЅС‚РµСЂС„РµР№СЃР° РЅР° ${escapeHtml(webConfig.publicBaseUrl)}.</p>
       </div>
       <form method="post" action="/logout">
-        <button type="submit">Выйти</button>
+        <button type="submit">Р’С‹Р№С‚Рё</button>
       </form>
     </section>
 
@@ -219,17 +214,16 @@ function buildHomePage() {
         <article class="card">
           <h2>${escapeHtml(link.title)}</h2>
           <p>${escapeHtml(link.description)}</p>
-          <a class="button" href="${escapeHtml(link.href)}">Открыть</a>
+          <a class="button" href="${escapeHtml(link.href)}">РћС‚РєСЂС‹С‚СЊ</a>
         </article>
       `).join('')}
     </section>
 
     <section class="card meta">
-      <h2>Что доступно на этом домене</h2>
-      <p><code>/</code> — эта страница со ссылками.</p>
-      <p><code>${escapeHtml(logViewerConfig.path)}</code> — log viewer.</p>
-      <p><code>/redeem/helper/windows</code> — скачивание helper zip.</p>
-      <p><code>/redeem/connect/&lt;token&gt;</code> — одноразовые connect-ссылки, которые бот выдаёт отдельно в Discord.</p>
+      <h2>Р§С‚Рѕ РґРѕСЃС‚СѓРїРЅРѕ РЅР° СЌС‚РѕРј РґРѕРјРµРЅРµ</h2>
+      <p><code>/</code> вЂ” СЌС‚Р° СЃС‚СЂР°РЅРёС†Р° СЃРѕ СЃСЃС‹Р»РєР°РјРё.</p>
+      <p><code>${escapeHtml(logViewerConfig.path)}</code> вЂ” log viewer.</p>
+      <p><code>/redeem/connect/&lt;token&gt;</code> вЂ” РѕРґРЅРѕСЂР°Р·РѕРІС‹Рµ СЃСЃС‹Р»РєРё РЅР° СѓРґР°Р»С‘РЅРЅРѕРµ РїРѕРґРєР»СЋС‡РµРЅРёРµ, РєРѕС‚РѕСЂС‹Рµ Р±РѕС‚ РІС‹РґР°С‘С‚ РѕС‚РґРµР»СЊРЅРѕ РІ Discord.</p>
     </section>
   </div>
 </body>
@@ -253,7 +247,7 @@ app.post('/login', (req, res) => {
 
   const password = String(req.body?.password || '');
   if (password !== webConfig.uiPassword) {
-    res.status(401).type('html').send(buildLoginPage('Неверный пароль.'));
+    res.status(401).type('html').send(buildLoginPage('РќРµРІРµСЂРЅС‹Р№ РїР°СЂРѕР»СЊ.'));
     return;
   }
 

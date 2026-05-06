@@ -228,7 +228,6 @@ export class DiscordBot {
         case 'current_codes':
         case 'urlconvert':
         case 'redeem-connect':
-        case 'redeem-connect-remote':
           if (await dispatchInteractionCommand({
             interaction,
             client: this.client,
@@ -312,4 +311,3 @@ export class DiscordBot {
     });
   }
 }
-
