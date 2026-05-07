@@ -560,6 +560,15 @@ async function getFieldMetaAtPoint(page, x, y) {
   }
 }
 
+function touchRemoteBrowserSession(session) {
+  if (!session) {
+    return null;
+  }
+
+  session.lastActiveAt = nowMs();
+  return session;
+}
+
 async function closeRemoteBrowserSession(token) {
   const session = remoteBrowserSessions.get(token);
   if (!session) {
