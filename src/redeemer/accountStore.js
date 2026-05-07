@@ -146,22 +146,9 @@ async function hydrateAccountsFromSheetIfNeeded(data) {
         .filter((account) => account?.id)
         .map((account) => [account.id, account]),
     );
-    const sheetIds = new Set(sheetAccounts.map((account) => account.id));
     const mergedAccounts = sheetAccounts.map((sheetAccount) => (
       mergeAccountFromSheet(sheetAccount, fallbackById.get(sheetAccount.id))
     ));
-
-    for (const fallbackAccount of fallbackAccounts) {
-      if (!isUsableHydratedAccount(fallbackAccount)) {
-        continue;
-      }
-
-      if (sheetIds.has(fallbackAccount.id)) {
-        continue;
-      }
-
-      mergedAccounts.push(fallbackAccount);
-    }
 
     const hydratedData = {
       version: 1,
