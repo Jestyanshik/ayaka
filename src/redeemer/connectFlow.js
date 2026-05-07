@@ -838,6 +838,7 @@ function renderRemoteConnectPage({ request }) {
     let dragMoveInFlight = null;
     let pendingDragPoint = null;
     let ignoreNextViewportClick = false;
+    let viewportObjectUrl = '';
 
     viewport.addEventListener('error', () => {
       setStatus('\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c \u043a\u0430\u0434\u0440 \u0443\u0434\u0430\u043b\u0435\u043d\u043d\u043e\u0433\u043e \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u0430. \u041f\u043e\u043f\u0440\u043e\u0431\u0443\u0439 \u043d\u0430\u0436\u0430\u0442\u044c \u00ab\u041e\u0431\u043d\u043e\u0432\u0438\u0442\u044c \u043a\u0430\u0434\u0440\u00bb.');
@@ -892,6 +893,30 @@ function renderRemoteConnectPage({ request }) {
       return payload;
     }
 
+    async function updateViewportImage() {
+      const response = await fetch('/redeem/connect/' + token + '/screenshot?ts=' + Date.now(), {
+        method: 'GET',
+        cache: 'no-store',
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(errorText || 'Screenshot request failed.');
+      }
+
+      const blob = await response.blob();
+      if (!blob || blob.size === 0) {
+        throw new Error('\u0421\u0435\u0440\u0432\u0435\u0440 \u0432\u0435\u0440\u043d\u0443\u043b \u043f\u0443\u0441\u0442\u043e\u0439 \u043a\u0430\u0434\u0440.');
+      }
+
+      if (viewportObjectUrl) {
+        URL.revokeObjectURL(viewportObjectUrl);
+      }
+
+      viewportObjectUrl = URL.createObjectURL(blob);
+      viewport.src = viewportObjectUrl;
+    }
+
     async function refreshState() {
       if (refreshInFlight) {
         return;
@@ -907,7 +932,7 @@ function renderRemoteConnectPage({ request }) {
         if (state.started) {
           placeholder.hidden = true;
           viewport.hidden = false;
-          viewport.src = '/redeem/connect/' + token + '/screenshot?ts=' + Date.now();
+          await updateViewportImage();
         }
         setStatus('\\u0421\\u0442\\u0430\\u0442\\u0443\\u0441: ' + (state.started ? labels.statusStarted : labels.statusWaiting) + '\\n' + labels.statusUrl + ': ' + (state.url || labels.urlFallback) + '\\n' + labels.statusPage + ': ' + (state.title || labels.pageFallback));
       } finally {
@@ -1259,6 +1284,15 @@ export function registerRedeemConnectRoutes(app) {
       res.setHeader('Content-Length', String(screenshotBuffer.length));
       res.end(screenshotBuffer);
     } catch (error) {
+      const pageUrl = typeof page?.url === 'function' ? page.url() : '';
+      const pageTitle = typeof page?.title === 'function'
+        ? await page.title().catch(() => '')
+        : '';
+      const browserPages = session?.context?.pages?.().length ?? 0;
+      logToFile(
+        `Remote browser screenshot failed for ${getConnectActorLabel(request)} token=${request.token} url=${pageUrl} title=${pageTitle} pageClosed=${page?.isClosed?.() ? 'yes' : 'no'} pages=${browserPages} error=${error.stack || error.message}`,
+        'ERROR',
+      ).catch(() => {});
       res.status(500).send(error.message);
     }
   });
