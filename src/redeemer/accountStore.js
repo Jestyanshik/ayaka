@@ -71,39 +71,107 @@ function parseGamesFromSheetValue(value) {
   )];
 }
 
-async function hydrateAccountsFromSheetIfNeeded(data) {
-  if (Array.isArray(data.accounts) && data.accounts.length > 0) {
-    return data;
+function isEncryptedSessionBlob(value) {
+  return /^\s*\{"v":\d+,"alg":"aes-256-gcm"/u.test(String(value || '').trim());
+}
+
+function isUsableHydratedAccount(account) {
+  if (!account?.id) {
+    return false;
   }
+
+  if (/^validation-\d{15,20}-/u.test(account.id)) {
+    return false;
+  }
+
+  if (!account.server || isEncryptedSessionBlob(account.server)) {
+    return false;
+  }
+
+  return normalizeGames(account.games).length > 0;
+}
+
+function normalizeSheetAccountRow(row) {
+  return {
+    id: row.accountId || '',
+    ownerUserId: row.discordId || '',
+    ownerUserTag: row.discordUsername || '',
+    label: row.accountId || '',
+    games: parseGamesFromSheetValue(row.games),
+    server: row.server || '',
+    hoyoverseAccountName: row.hoyoverseAccountName || '',
+    hoyoverseAccountId: '',
+    sessionStateEnc: row.sessionStateEnc || '',
+    createdAt: row.addedAt || '',
+    updatedAt: row.updatedAt || '',
+    lastLoginAt: row.lastLoginAt || '',
+  };
+}
+
+function mergeAccountFromSheet(sheetAccount, fallbackAccount) {
+  const sheetGames = normalizeGames(sheetAccount.games);
+  const fallbackGames = normalizeGames(fallbackAccount?.games);
+
+  return {
+    id: sheetAccount.id,
+    ownerUserId: sheetAccount.ownerUserId || fallbackAccount?.ownerUserId || '',
+    ownerUserTag: sheetAccount.ownerUserTag || fallbackAccount?.ownerUserTag || '',
+    label: fallbackAccount?.label || sheetAccount.label || sheetAccount.id,
+    games: sheetGames.length > 0 ? sheetGames : fallbackGames,
+    server: sheetAccount.server || fallbackAccount?.server || '',
+    hoyoverseAccountName: fallbackAccount?.hoyoverseAccountName || sheetAccount.hoyoverseAccountName || '',
+    hoyoverseAccountId: fallbackAccount?.hoyoverseAccountId || '',
+    sessionStateEnc: fallbackAccount?.sessionStateEnc || sheetAccount.sessionStateEnc || '',
+    createdAt: sheetAccount.createdAt || fallbackAccount?.createdAt || '',
+    updatedAt: sheetAccount.updatedAt || fallbackAccount?.updatedAt || sheetAccount.lastLoginAt || fallbackAccount?.lastLoginAt || '',
+    lastLoginAt: sheetAccount.lastLoginAt || fallbackAccount?.lastLoginAt || fallbackAccount?.updatedAt || '',
+  };
+}
+
+async function hydrateAccountsFromSheetIfNeeded(data) {
+  const fallbackAccounts = Array.isArray(data.accounts) ? data.accounts : [];
 
   try {
     const sheetRows = await ListRedeemerAccounts();
-    const hydratedAccounts = sheetRows
-      .map((row) => ({
-        id: row.accountId || '',
-        ownerUserId: row.discordId || '',
-        ownerUserTag: row.discordUsername || '',
-        label: row.accountId || '',
-        games: parseGamesFromSheetValue(row.games),
-        server: row.server || '',
-        hoyoverseAccountName: row.hoyoverseAccountName || '',
-        hoyoverseAccountId: '',
-        sessionStateEnc: row.sessionStateEnc || '',
-        createdAt: row.addedAt || '',
-        updatedAt: row.updatedAt || '',
-        lastLoginAt: row.lastLoginAt || '',
-      }))
-      .filter((account) => account.id);
+    const sheetAccounts = sheetRows
+      .map(normalizeSheetAccountRow)
+      .filter(isUsableHydratedAccount);
 
-    if (hydratedAccounts.length === 0) {
+    if (sheetAccounts.length === 0) {
       return data;
+    }
+
+    const fallbackById = new Map(
+      fallbackAccounts
+        .filter((account) => account?.id)
+        .map((account) => [account.id, account]),
+    );
+    const sheetIds = new Set(sheetAccounts.map((account) => account.id));
+    const mergedAccounts = sheetAccounts.map((sheetAccount) => (
+      mergeAccountFromSheet(sheetAccount, fallbackById.get(sheetAccount.id))
+    ));
+
+    for (const fallbackAccount of fallbackAccounts) {
+      if (!isUsableHydratedAccount(fallbackAccount)) {
+        continue;
+      }
+
+      if (sheetIds.has(fallbackAccount.id)) {
+        continue;
+      }
+
+      mergedAccounts.push(fallbackAccount);
     }
 
     const hydratedData = {
       version: 1,
-      accounts: hydratedAccounts,
+      accounts: mergedAccounts,
     };
-    await writeFallbackAccountsFile(hydratedData);
+
+    if (JSON.stringify(hydratedData) !== JSON.stringify(data)) {
+      await writeFallbackAccountsFile(hydratedData);
+    }
+
     return hydratedData;
   } catch {
     return data;
@@ -297,7 +365,7 @@ export async function upsertRedeemerAccount({
   };
 
   try {
-    const fallback = await readFallbackAccountsFile();
+    const fallback = await hydrateAccountsFromSheetIfNeeded(await readFallbackAccountsFile());
     const replacementTarget = findReplacementTarget(fallback.accounts, {
       accountId: normalizedAccountId,
       ownerUserId: accountEntry.ownerUserId,
@@ -341,7 +409,7 @@ export async function upsertRedeemerAccount({
 }
 
 export async function removeRedeemerAccountsByPredicate(predicate) {
-  const fallback = await readFallbackAccountsFile();
+  const fallback = await hydrateAccountsFromSheetIfNeeded(await readFallbackAccountsFile());
   const beforeCount = fallback.accounts.length;
   fallback.accounts = fallback.accounts.filter((account) => !predicate(mapSheetAccount(account)));
   const removedCount = beforeCount - fallback.accounts.length;
@@ -355,7 +423,7 @@ export async function removeRedeemerAccountsByPredicate(predicate) {
 }
 
 export async function updateRedeemerAccountsByPredicate(predicate, updater) {
-  const fallback = await readFallbackAccountsFile();
+  const fallback = await hydrateAccountsFromSheetIfNeeded(await readFallbackAccountsFile());
   let changed = false;
 
   fallback.accounts = fallback.accounts.map((account) => {
