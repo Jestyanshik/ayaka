@@ -337,7 +337,7 @@ function buildViewerHtml(basePath) {
       closeStream();
       setStatus(status, false);
       pm2PollTimer = setInterval(() => {
-        loadRecent().catch((error) => {
+        loadRecent({ silent: true }).catch((error) => {
           setStatus(error.message, false);
         });
       }, 5000);
@@ -479,14 +479,35 @@ function buildViewerHtml(basePath) {
       paintEntries();
     }
 
-    async function loadRecent() {
-      setStatus('loading recent logs', false);
+    async function loadRecent({ silent = false } = {}) {
+      if (!silent) {
+        setStatus('loading recent logs', false);
+      }
       const stream = streamFilterSelect.value === 'ALL' ? 'all' : streamFilterSelect.value;
       const hasSearch = Boolean(String(searchQueryInput.value || '').trim() || dateFromInput.value || dateToInput.value);
       const recentUrl = hasSearch
         ? '${recentApi}?mode=all&stream=' + encodeURIComponent(stream)
         : '${recentApi}?stream=' + encodeURIComponent(stream);
-      const response = await fetch(recentUrl, { headers });
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 4000);
+      let response;
+
+      try {
+        response = await fetch(recentUrl, {
+          headers,
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (error?.name === 'AbortError') {
+          throw new Error('Timed out while loading logs');
+        }
+
+        throw error;
+      } finally {
+        clearTimeout(timeout);
+      }
+
       if (!response.ok) {
         throw new Error('Failed to load logs: ' + response.status);
       }
@@ -505,6 +526,8 @@ function buildViewerHtml(basePath) {
         return null;
       }
 
+      startPolling(stream, 'polling logs');
+
       const streamUrl = token
         ? '${streamUrlBase}?token=' + encodeURIComponent(token) + '&stream=' + encodeURIComponent(stream)
         : '${streamUrlBase}?stream=' + encodeURIComponent(stream);
@@ -519,6 +542,7 @@ function buildViewerHtml(basePath) {
           clearTimeout(streamConnectTimer);
           streamConnectTimer = null;
         }
+        stopPolling();
         setStatus('live', true);
       };
       source.addEventListener('ready', () => {
@@ -526,6 +550,7 @@ function buildViewerHtml(basePath) {
           clearTimeout(streamConnectTimer);
           streamConnectTimer = null;
         }
+        stopPolling();
         setStatus('live', true);
       });
       source.onerror = () => {
