@@ -11,6 +11,7 @@ import {
   createRedeemConnectRequest,
 } from './redeemer/connectFlow.js';
 import { listRedeemerAccounts } from './redeemer/accountStore.js';
+import { redeemCurrentActiveCodesForSubscriber } from './redeemer/autoRedeem.js';
 import { getRedeemGame, getRedeemServer } from './redeemer/constants.js';
 import {
   GetCurrentActiveCodesGI,
@@ -146,7 +147,7 @@ export async function handleSubscribeInteraction({ interaction, logToFile }) {
     ? autoCodeRedemption
     : (currentRow?.autoCodeRedemption ?? false);
 
-  await upsertSubscriberPreferences(interaction.user.id, username, {
+  const upsertResult = await upsertSubscriberPreferences(interaction.user.id, username, {
     codeNotificationsGI: nextCodeNotificationsGI ? 'TRUE' : 'FALSE',
     codeNotificationsHSR: nextCodeNotificationsHSR ? 'TRUE' : 'FALSE',
     codeNotificationsZZZ: nextCodeNotificationsZZZ ? 'TRUE' : 'FALSE',
@@ -156,6 +157,7 @@ export async function handleSubscribeInteraction({ interaction, logToFile }) {
 
   const needsRedeemerAccount = nextAutoCheckIn || nextAutoCodeRedemption;
   let connectHint = '';
+  let activeCodeBackfillHint = '';
   if (needsRedeemerAccount) {
     const linkedAccounts = await listRedeemerAccounts();
     const hasLinkedRedeemerAccount = linkedAccounts.some(
@@ -167,6 +169,44 @@ export async function handleSubscribeInteraction({ interaction, logToFile }) {
         '',
         `<@${interaction.user.id}>, пїЅпїЅпїЅ Auto_Check_In / Auto_Code_Redemption пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ HoYoverse пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ \`/redeem-connect\`.`,
       ].join('\n');
+    } else if (nextAutoCodeRedemption) {
+      const enabledGames = [
+        nextCodeNotificationsGI ? CONSTS.Games.Genshin_Impact : null,
+        nextCodeNotificationsHSR ? CONSTS.Games.HSR : null,
+        nextCodeNotificationsZZZ ? CONSTS.Games.ZZZ : null,
+      ].filter(Boolean);
+      const newlyEnabledGames = [
+        nextCodeNotificationsGI && !currentRow?.codeNotificationsGI ? CONSTS.Games.Genshin_Impact : null,
+        nextCodeNotificationsHSR && !currentRow?.codeNotificationsHSR ? CONSTS.Games.HSR : null,
+        nextCodeNotificationsZZZ && !currentRow?.codeNotificationsZZZ ? CONSTS.Games.ZZZ : null,
+      ].filter(Boolean);
+      const shouldBackfillActiveCodes = upsertResult.created
+        || currentRow?.autoCodeRedemption !== true
+        || newlyEnabledGames.length > 0;
+
+      if (shouldBackfillActiveCodes && enabledGames.length > 0) {
+        const backfillSummaries = await redeemCurrentActiveCodesForSubscriber({
+          userId: interaction.user.id,
+          gameTypes: enabledGames,
+          logToFile,
+        });
+
+        const summaryLines = backfillSummaries.map((summary) => {
+          if (summary.skipped && summary.reason === 'no_linked_accounts') {
+            return `${summary.label}: нет привязанного аккаунта для этой игры.`;
+          }
+
+          if (summary.skipped && summary.reason === 'no_active_codes') {
+            return `${summary.label}: сейчас нет активных кодов.`;
+          }
+
+          return `${summary.label}: попыток ${summary.attempted}, success ${summary.success}, already_redeemed ${summary.alreadyRedeemed}, failed ${summary.failed}.`;
+        });
+
+        if (summaryLines.length > 0) {
+          activeCodeBackfillHint = ['','Применение текущих активных кодов:', ...summaryLines].join('\n');
+        }
+      }
     }
   }
 
@@ -178,7 +218,7 @@ export async function handleSubscribeInteraction({ interaction, logToFile }) {
       `Code_Notifications_ZZZ: ${nextCodeNotificationsZZZ}`,
       `Auto_Check_In: ${nextAutoCheckIn}`,
       `Auto_Code_Redemption: ${nextAutoCodeRedemption}`,
-    ].join('\n') + connectHint,
+    ].join('\n') + connectHint + activeCodeBackfillHint,
   });
 
   logUserAction({

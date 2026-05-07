@@ -11,6 +11,7 @@ import { runParserScript } from './parserRunner.js';
 import { startRedditPoster } from './redditParser.js';
 import { buildGameJobs } from './gameCatalog.js';
 import {
+  backfillActiveCodesForEligibleSubscribers,
   revalidateActiveGenshinCodes,
   revalidateActiveHSRCodes,
   revalidateActiveZZZCodes,
@@ -106,6 +107,7 @@ export class DiscordBot {
       ]));
 
       await Promise.all(gameJobs.map((job) => this.processGameCodes(job)));
+      await backfillActiveCodesForEligibleSubscribers(logPromoRedeem);
     } catch (error) {
       logToFile(`Critical interval error: ${error.message}`, 'ERROR');
     } finally {

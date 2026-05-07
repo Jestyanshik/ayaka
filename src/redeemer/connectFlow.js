@@ -1,9 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import * as CONSTS from '../consts.js';
 import { files, webConfig } from '../config.js';
 import { logToFile } from '../logger.js';
+import { upsertSubscriberPreferences } from '../subscribers.js';
 import { listRedeemerAccounts, upsertRedeemerAccount } from './accountStore.js';
+import { redeemCurrentActiveCodesForSubscriber } from './autoRedeem.js';
+import { runAutoCheckInForUser } from './autoCheckIn.js';
 import { getRedeemGame } from './constants.js';
 import { loadPlaywright } from './playwrightLoader.js';
 import { hasHoYoLabCookies, hydrateAccountSession } from './sessionHydration.js';
@@ -41,6 +45,19 @@ function buildOwnedAccountId(userId, accountAlias) {
   }
 
   return `${userId}-${normalizedAlias}`;
+}
+
+function mapRedeemGameKeyToConst(gameKey) {
+  switch (String(gameKey || '').trim().toLowerCase()) {
+    case 'genshin':
+      return CONSTS.Games.Genshin_Impact;
+    case 'hsr':
+      return CONSTS.Games.HSR;
+    case 'zzz':
+      return CONSTS.Games.ZZZ;
+    default:
+      return null;
+  }
 }
 
 function buildValidationAccountId(accountAlias) {
@@ -1274,6 +1291,10 @@ export function registerRedeemConnectRoutes(app) {
 
     try {
       touchRemoteBrowserSession(session);
+      logToFile(
+        `Remote browser screenshot request for ${getConnectActorLabel(request)} token=${request.token} url=${typeof page?.url === 'function' ? page.url() : ''}`,
+        'INFO',
+      ).catch(() => {});
       const screenshot = await page.screenshot({
         type: 'png',
       });
@@ -1283,6 +1304,10 @@ export function registerRedeemConnectRoutes(app) {
       res.setHeader('Content-Disposition', 'inline; filename=\"remote-browser.png\"');
       res.setHeader('Content-Length', String(screenshotBuffer.length));
       res.end(screenshotBuffer);
+      logToFile(
+        `Remote browser screenshot sent for ${getConnectActorLabel(request)} token=${request.token} bytes=${screenshotBuffer.length}`,
+        'INFO',
+      ).catch(() => {});
     } catch (error) {
       const pageUrl = typeof page?.url === 'function' ? page.url() : '';
       const pageTitle = typeof page?.title === 'function'
@@ -1434,6 +1459,39 @@ export function registerRedeemConnectRoutes(app) {
         server: request.server,
         storageState,
       });
+
+      if (!request.validationAccount && request.userId) {
+        await upsertSubscriberPreferences(request.userId, request.userTag || '', {
+          autoCheckIn: 'TRUE',
+          autoCodeRedemption: 'TRUE',
+        });
+
+        const connectedGameTypes = (Array.isArray(request.games) ? request.games : [])
+          .map((gameKey) => mapRedeemGameKeyToConst(gameKey))
+          .filter(Boolean);
+
+        try {
+          await runAutoCheckInForUser(request.userId, (message, level = 'INFO') => {
+            logToFile(`Redeem-connect follow-up: ${message}`, level).catch(() => {});
+          });
+        } catch (error) {
+          logToFile(`Redeem-connect follow-up auto check-in failed for ${getConnectActorLabel(request)}: ${error.message}`, 'ERROR').catch(() => {});
+        }
+
+        if (connectedGameTypes.length > 0) {
+          try {
+            await redeemCurrentActiveCodesForSubscriber({
+              userId: request.userId,
+              gameTypes: connectedGameTypes,
+              logToFile: (message, level = 'INFO') => {
+                logToFile(`Redeem-connect follow-up: ${message}`, level).catch(() => {});
+              },
+            });
+          } catch (error) {
+            logToFile(`Redeem-connect follow-up active-code backfill failed for ${getConnectActorLabel(request)}: ${error.message}`, 'ERROR').catch(() => {});
+          }
+        }
+      }
 
       await mutateConnectRequest(req.params.token, (draft) => {
         draft.usedAt = nowMs();

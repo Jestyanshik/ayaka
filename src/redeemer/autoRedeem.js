@@ -1,5 +1,10 @@
 import * as CONSTS from '../consts.js';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
+  GetCurrentActiveCodesGI,
+  GetCurrentActiveCodesHSR,
+  GetCurrentActiveCodesZZZ,
   GetCodesForRevalidationGI,
   GetCodesForRevalidationHSR,
   GetCodesForRevalidationZZZ,
@@ -27,6 +32,7 @@ const VALIDATION_LABEL_FALLBACKS = {
   hsr: [],
   zzz: [],
 };
+const SUBSCRIBER_BACKFILL_CACHE_PATH = path.join(process.cwd(), 'data', 'subscriber-active-code-backfill.json');
 
 async function getSubscriberPreferencesMap() {
   const subscriberRows = await listSubscriberRows();
@@ -165,6 +171,50 @@ function getGameValidationReadModel(gameType) {
       };
     default:
       throw new Error(`Unsupported game type: ${gameType}`);
+  }
+}
+
+function getCurrentActiveCodesReadModel(gameType) {
+  switch (gameType) {
+    case CONSTS.Games.Genshin_Impact:
+      return {
+        getRows: GetCurrentActiveCodesGI,
+        label: 'Genshin',
+      };
+    case CONSTS.Games.HSR:
+      return {
+        getRows: GetCurrentActiveCodesHSR,
+        label: 'HSR',
+      };
+    case CONSTS.Games.ZZZ:
+      return {
+        getRows: GetCurrentActiveCodesZZZ,
+        label: 'ZZZ',
+      };
+    default:
+      throw new Error(`Unsupported game type: ${gameType}`);
+  }
+}
+
+function loadSubscriberBackfillCache() {
+  try {
+    if (!fs.existsSync(SUBSCRIBER_BACKFILL_CACHE_PATH)) {
+      return {};
+    }
+
+    return JSON.parse(fs.readFileSync(SUBSCRIBER_BACKFILL_CACHE_PATH, 'utf8')) || {};
+  } catch (error) {
+    console.error(`Failed to load subscriber backfill cache: ${error.message}`);
+    return {};
+  }
+}
+
+function saveSubscriberBackfillCache(cache) {
+  try {
+    fs.mkdirSync(path.dirname(SUBSCRIBER_BACKFILL_CACHE_PATH), { recursive: true });
+    fs.writeFileSync(SUBSCRIBER_BACKFILL_CACHE_PATH, JSON.stringify(cache, null, 2));
+  } catch (error) {
+    console.error(`Failed to save subscriber backfill cache: ${error.message}`);
   }
 }
 
@@ -819,6 +869,185 @@ export async function autoRedeemPendingCodes({
   }
 
   logToFile(`Auto-redeem is not implemented yet for game type ${gameType}.`);
+}
+
+export async function redeemCurrentActiveCodesForSubscriber({
+  userId,
+  gameTypes,
+  logToFile = () => {},
+}) {
+  const normalizedUserId = String(userId || '').trim();
+  const requestedGames = [...new Set((Array.isArray(gameTypes) ? gameTypes : []).filter(Boolean))];
+
+  if (!normalizedUserId || requestedGames.length === 0) {
+    return [];
+  }
+
+  const allAccounts = await listRedeemerAccounts();
+  const subscriberAccounts = allAccounts.filter((account) => (
+    String(account.ownerUserId || '').trim() === normalizedUserId
+    && account.sessionStateEnc
+  ));
+
+  const summaries = [];
+
+  for (const gameType of requestedGames) {
+    const gameKey = getGameKey(gameType);
+    const { getRows, label } = getCurrentActiveCodesReadModel(gameType);
+    const gameAccounts = subscriberAccounts.filter((account) => (
+      Array.isArray(account.games) && account.games.includes(gameKey)
+    ));
+
+    if (gameAccounts.length === 0) {
+      logToFile(`Subscriber backfill skipped for ${label}: user ${normalizedUserId} has no linked account with a stored session.`);
+      summaries.push({
+        gameType,
+        label,
+        activeCodes: 0,
+        attempted: 0,
+        success: 0,
+        alreadyRedeemed: 0,
+        failed: 0,
+        skipped: true,
+        reason: 'no_linked_accounts',
+      });
+      continue;
+    }
+
+    const activeRows = await getRows();
+    if (activeRows.length === 0) {
+      logToFile(`Subscriber backfill skipped for ${label}: there are no active promo codes right now.`);
+      summaries.push({
+        gameType,
+        label,
+        activeCodes: 0,
+        attempted: 0,
+        success: 0,
+        alreadyRedeemed: 0,
+        failed: 0,
+        skipped: true,
+        reason: 'no_active_codes',
+      });
+      continue;
+    }
+
+    let attempted = 0;
+    let success = 0;
+    let alreadyRedeemed = 0;
+    let failed = 0;
+
+    logToFile(`Subscriber backfill started for ${label}: user=${normalizedUserId} activeCodes=${activeRows.length} accounts=${gameAccounts.length}.`);
+
+    for (const row of activeRows) {
+      for (const account of gameAccounts) {
+        attempted += 1;
+        try {
+          const result = await runValidationAttempt({
+            gameType,
+            account,
+            code: row.code,
+            logPrefix: 'Subscriber backfill step',
+            logToFile,
+          });
+          const classification = normalizeStatus(result.classification);
+
+          if (classification === 'success') {
+            success += 1;
+          } else if (classification === 'already_redeemed') {
+            alreadyRedeemed += 1;
+          } else {
+            failed += 1;
+          }
+
+          logToFile(`Subscriber backfill result: game=${label} code=${row.code} account=${account.id} classification=${classification || 'unknown'} text=${result.result?.text || '(empty)'}`);
+        } catch (error) {
+          failed += 1;
+          logToFile(`Subscriber backfill failed: game=${label} code=${row.code} account=${account.id} error=${error.message}`, 'ERROR');
+        }
+
+        if (account !== gameAccounts[gameAccounts.length - 1]) {
+          await waitBetweenRedeemStatusChecks(logToFile, `next account for subscriber backfill code=${row.code}`);
+        }
+      }
+
+      if (row !== activeRows[activeRows.length - 1]) {
+        await waitBetweenRedeemStatusChecks(logToFile, `next subscriber backfill code for ${label}`);
+      }
+    }
+
+    logToFile(`Subscriber backfill finished for ${label}: user=${normalizedUserId} attempted=${attempted} success=${success} alreadyRedeemed=${alreadyRedeemed} failed=${failed}.`);
+    summaries.push({
+      gameType,
+      label,
+      activeCodes: activeRows.length,
+      attempted,
+      success,
+      alreadyRedeemed,
+      failed,
+      skipped: false,
+      reason: '',
+    });
+  }
+
+  return summaries;
+}
+
+export async function backfillActiveCodesForEligibleSubscribers(logToFile = () => {}) {
+  const subscriberRows = await listSubscriberRows();
+  const allAccounts = await listRedeemerAccounts();
+  const cache = loadSubscriberBackfillCache();
+  let cacheChanged = false;
+
+  for (const subscriber of subscriberRows) {
+    if (subscriber.autoCodeRedemption !== true) {
+      continue;
+    }
+
+    const enabledGames = [
+      subscriber.codeNotificationsGI ? CONSTS.Games.Genshin_Impact : null,
+      subscriber.codeNotificationsHSR ? CONSTS.Games.HSR : null,
+      subscriber.codeNotificationsZZZ ? CONSTS.Games.ZZZ : null,
+    ].filter(Boolean);
+
+    if (enabledGames.length === 0) {
+      continue;
+    }
+
+    const linkedAccounts = allAccounts
+      .filter((account) => (
+        String(account.ownerUserId || '').trim() === String(subscriber.userId || '').trim()
+        && account.sessionStateEnc
+      ))
+      .map((account) => `${account.id}:${(Array.isArray(account.games) ? account.games : []).slice().sort().join(',')}`)
+      .sort();
+
+    if (linkedAccounts.length === 0) {
+      continue;
+    }
+
+    const signature = JSON.stringify({
+      enabledGames: enabledGames.map((gameType) => getGameKey(gameType)).sort(),
+      linkedAccounts,
+    });
+
+    if (cache[subscriber.userId] === signature) {
+      continue;
+    }
+
+    logToFile(`Subscriber active-code backfill scheduled for user ${subscriber.userId}.`);
+    await redeemCurrentActiveCodesForSubscriber({
+      userId: subscriber.userId,
+      gameTypes: enabledGames,
+      logToFile,
+    });
+
+    cache[subscriber.userId] = signature;
+    cacheChanged = true;
+  }
+
+  if (cacheChanged) {
+    saveSubscriberBackfillCache(cache);
+  }
 }
 
 export async function revalidateActiveGenshinCodes(logToFile = () => {}) {

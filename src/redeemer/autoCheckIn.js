@@ -197,10 +197,14 @@ export async function runDailyAutoCheckIn(logToFile = () => {}) {
     return getEligibleGamesForAccount(account).length > 0;
   });
 
-  logToFile(`Auto check-in started. Eligible accounts: ${eligibleAccounts.length}.`);
+  return runAutoCheckInForAccounts(eligibleAccounts, logToFile, 'Auto check-in');
+}
+
+async function runAutoCheckInForAccounts(eligibleAccounts, logToFile = () => {}, label = 'Auto check-in') {
+  logToFile(`${label} started. Eligible accounts: ${eligibleAccounts.length}.`);
 
   if (eligibleAccounts.length === 0) {
-    logToFile('Auto check-in finished: no eligible linked accounts with Auto_Check_In enabled.');
+    logToFile(`${label} finished: no eligible linked accounts with Auto_Check_In enabled.`);
     return {
       accountsProcessed: 0,
       gamesProcessed: 0,
@@ -284,7 +288,7 @@ export async function runDailyAutoCheckIn(logToFile = () => {}) {
   }
 
   logToFile(
-    `Auto check-in finished. Accounts=${eligibleAccounts.length} Games=${gamesProcessed} Success=${successCount} AlreadyCheckedIn=${alreadyCheckedInCount} Failed=${failedCount} Skipped=${skippedCount}.`,
+    `${label} finished. Accounts=${eligibleAccounts.length} Games=${gamesProcessed} Success=${successCount} AlreadyCheckedIn=${alreadyCheckedInCount} Failed=${failedCount} Skipped=${skippedCount}.`,
   );
 
   return {
@@ -295,4 +299,40 @@ export async function runDailyAutoCheckIn(logToFile = () => {}) {
     failedCount,
     skippedCount,
   };
+}
+
+export async function runAutoCheckInForUser(userId, logToFile = () => {}) {
+  const normalizedUserId = String(userId || '').trim();
+  if (!normalizedUserId) {
+    return {
+      accountsProcessed: 0,
+      gamesProcessed: 0,
+      successCount: 0,
+      alreadyCheckedInCount: 0,
+      failedCount: 0,
+      skippedCount: 0,
+    };
+  }
+
+  const subscriberPreferences = await getSubscriberPreferencesMap();
+  const subscriberRow = subscriberPreferences.get(normalizedUserId);
+  if (!subscriberRow || subscriberRow.autoCheckIn === false) {
+    return {
+      accountsProcessed: 0,
+      gamesProcessed: 0,
+      successCount: 0,
+      alreadyCheckedInCount: 0,
+      failedCount: 0,
+      skippedCount: 0,
+    };
+  }
+
+  const allAccounts = await listRedeemerAccounts();
+  const eligibleAccounts = allAccounts.filter((account) => (
+    String(account?.ownerUserId || '').trim() === normalizedUserId
+    && account.sessionStateEnc
+    && getEligibleGamesForAccount(account).length > 0
+  ));
+
+  return runAutoCheckInForAccounts(eligibleAccounts, logToFile, `Immediate auto check-in for user ${normalizedUserId}`);
 }

@@ -1,4 +1,6 @@
 import { MessageFlags } from 'discord.js';
+import fs from 'node:fs';
+import path from 'node:path';
 import * as CONSTS from './consts.js';
 import { EmbedFromCodes } from './embedcreater.js';
 import { botConfig } from './config.js';
@@ -9,6 +11,10 @@ import { DeleteCodeRowsGI, DeleteCodeRowsHSR, DeleteCodeRowsZZZ } from './databa
 
 const RECENT_POST_TTL_MS = 24 * 60 * 60 * 1000;
 const recentPostedCodesByGame = new Map();
+const inFlightPostedCodesByGame = new Map();
+const RECENT_POST_CACHE_PATH = path.join(process.cwd(), 'data', 'recent-posted-codes.json');
+
+loadRecentPostedCodesFromDisk();
 
 function chunkArray(items, chunkSize) {
   const chunks = [];
@@ -39,6 +45,58 @@ function getRecentPostedCodes(gameType) {
   return recentPostedCodes;
 }
 
+function getInFlightPostedCodes(gameType) {
+  const inFlightCodes = inFlightPostedCodesByGame.get(gameType) || new Set();
+  inFlightPostedCodesByGame.set(gameType, inFlightCodes);
+  return inFlightCodes;
+}
+
+function loadRecentPostedCodesFromDisk() {
+  try {
+    if (!fs.existsSync(RECENT_POST_CACHE_PATH)) {
+      return;
+    }
+
+    const raw = fs.readFileSync(RECENT_POST_CACHE_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    const now = Date.now();
+
+    for (const [gameType, entries] of Object.entries(parsed || {})) {
+      const recentCodes = new Map();
+      for (const [code, expiresAt] of Object.entries(entries || {})) {
+        if (Number.isFinite(expiresAt) && expiresAt > now) {
+          recentCodes.set(code, expiresAt);
+        }
+      }
+
+      if (recentCodes.size > 0) {
+        recentPostedCodesByGame.set(gameType, recentCodes);
+      }
+    }
+  } catch (error) {
+    console.error(`Failed to load recent posted codes cache: ${error.message}`);
+  }
+}
+
+function saveRecentPostedCodesToDisk() {
+  try {
+    const serialized = {};
+
+    for (const [gameType, codes] of recentPostedCodesByGame.entries()) {
+      if (codes.size === 0) {
+        continue;
+      }
+
+      serialized[gameType] = Object.fromEntries(codes.entries());
+    }
+
+    fs.mkdirSync(path.dirname(RECENT_POST_CACHE_PATH), { recursive: true });
+    fs.writeFileSync(RECENT_POST_CACHE_PATH, JSON.stringify(serialized, null, 2));
+  } catch (error) {
+    console.error(`Failed to save recent posted codes cache: ${error.message}`);
+  }
+}
+
 function filterRecentlyPostedRows(rows, gameType, logToFile = () => {}) {
   if (!rows.length) {
     return rows;
@@ -59,6 +117,49 @@ function filterRecentlyPostedRows(rows, gameType, logToFile = () => {}) {
   return filteredRows;
 }
 
+function claimRowsForPosting(rows, gameType, logToFile = () => {}) {
+  if (!rows.length) {
+    return rows;
+  }
+
+  const inFlightCodes = getInFlightPostedCodes(gameType);
+  const claimedRows = rows.filter((row) => !inFlightCodes.has(row.code));
+
+  if (claimedRows.length !== rows.length) {
+    const skippedCodes = rows
+      .filter((row) => inFlightCodes.has(row.code))
+      .map((row) => row.code);
+    logToFile(
+      `Skipped ${getGameLabel(gameType)} code(s) that are already being posted right now: ${skippedCodes.join(', ')}`,
+    );
+  }
+
+  for (const row of claimedRows) {
+    inFlightCodes.add(row.code);
+  }
+
+  return claimedRows;
+}
+
+function releaseRowsForPosting(rows, gameType) {
+  if (!rows.length) {
+    return;
+  }
+
+  const inFlightCodes = inFlightPostedCodesByGame.get(gameType);
+  if (!inFlightCodes) {
+    return;
+  }
+
+  for (const row of rows) {
+    inFlightCodes.delete(row.code);
+  }
+
+  if (inFlightCodes.size === 0) {
+    inFlightPostedCodesByGame.delete(gameType);
+  }
+}
+
 function rememberRecentlyPostedRows(rows, gameType) {
   if (!rows.length) {
     return;
@@ -72,6 +173,7 @@ function rememberRecentlyPostedRows(rows, gameType) {
   }
 
   recentPostedCodesByGame.set(gameType, recentPostedCodes);
+  saveRecentPostedCodesToDisk();
 }
 
 export function getGameChannelId(game) {
@@ -136,45 +238,53 @@ async function publishRowsToTargets(
     markSentFn = null,
   } = {},
 ) {
-  const rowsToPublish = filterRecentlyPostedRows(rows, gameType, logToFile);
+  const rowsToPublish = claimRowsForPosting(
+    filterRecentlyPostedRows(rows, gameType, logToFile),
+    gameType,
+    logToFile,
+  );
   const rowChunks = chunkArray(rowsToPublish, botConfig.maxCodesPerMessage);
   const channel = await client.channels.fetch(channelId);
   const postedRows = [];
 
-  for (const rowChunk of rowChunks) {
-    const codeChunk = rowChunk.map((row) => new CONSTS.PromoCodeInfo(row.code, row.description));
-    const messageData = await EmbedFromCodes(codeChunk, gameType);
+  try {
+    for (const rowChunk of rowChunks) {
+      const codeChunk = rowChunk.map((row) => new CONSTS.PromoCodeInfo(row.code, row.description));
+      const messageData = await EmbedFromCodes(codeChunk, gameType);
 
-    if (channel) {
-      await sendComponentMessage(channel, messageData);
-      rememberRecentlyPostedRows(rowChunk, gameType);
-      logToFile(
-        `Posted ${getGameLabel(gameType)} code chunk to channel ${channelId}: ${rowChunk.map((row) => row.code).join(', ')}`,
-      );
-    }
+      if (channel) {
+        await sendComponentMessage(channel, messageData);
+        rememberRecentlyPostedRows(rowChunk, gameType);
+        logToFile(
+          `Posted ${getGameLabel(gameType)} code chunk to channel ${channelId}: ${rowChunk.map((row) => row.code).join(', ')}`,
+        );
+      }
 
-    if (typeof markSentFn === 'function') {
+      if (typeof markSentFn === 'function') {
+        try {
+          await markSentFn(rowChunk.map((row) => row.rowNumber));
+          logToFile(
+            `Marked ${getGameLabel(gameType)} code chunk as sent: ${rowChunk.map((row) => row.code).join(', ')}`,
+          );
+        } catch (error) {
+          logToFile(
+            `Failed to mark ${getGameLabel(gameType)} code chunk as sent after Discord post: ${rowChunk.map((row) => row.code).join(', ')} | ${error.message}`,
+            'ERROR',
+          );
+          throw error;
+        }
+      }
+
+      postedRows.push(...rowChunk);
+
       try {
-        await markSentFn(rowChunk.map((row) => row.rowNumber));
-        logToFile(
-          `Marked ${getGameLabel(gameType)} code chunk as sent: ${rowChunk.map((row) => row.code).join(', ')}`,
-        );
+        await sendCodesToSubscribers(client, messageData, { gameType, logToFile });
       } catch (error) {
-        logToFile(
-          `Failed to mark ${getGameLabel(gameType)} code chunk as sent after Discord post: ${rowChunk.map((row) => row.code).join(', ')} | ${error.message}`,
-          'ERROR',
-        );
-        throw error;
+        logToFile(`Subscriber DM delivery failed after channel post (${getGameLabel(gameType)}): ${error.message}`, 'ERROR');
       }
     }
-
-    postedRows.push(...rowChunk);
-
-    try {
-      await sendCodesToSubscribers(client, messageData, { gameType, logToFile });
-    } catch (error) {
-      logToFile(`Subscriber DM delivery failed after channel post (${getGameLabel(gameType)}): ${error.message}`, 'ERROR');
-    }
+  } finally {
+    releaseRowsForPosting(rowsToPublish, gameType);
   }
 
   return postedRows;
