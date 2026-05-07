@@ -14,6 +14,7 @@ import { hasHoYoLabCookies, hydrateAccountSession } from './sessionHydration.js'
 
 const pendingConnectRequests = new Map();
 const remoteBrowserSessions = new Map();
+const finalizeProgressByToken = new Map();
 let connectRequestsLoaded = false;
 let connectRequestsWriteQueue = Promise.resolve();
 const BLANK_POPUP_CLOSE_DELAY_MS = 1500;
@@ -22,6 +23,27 @@ const REMOTE_DRAG_THRESHOLD_PX = 24;
 
 function nowMs() {
   return Date.now();
+}
+
+function setFinalizeProgress(token, {
+  percent = 0,
+  message = '',
+  detail = '',
+  done = false,
+  ok = false,
+} = {}) {
+  finalizeProgressByToken.set(token, {
+    percent: Math.max(0, Math.min(100, Number(percent) || 0)),
+    message: String(message || ''),
+    detail: String(detail || ''),
+    done: Boolean(done),
+    ok: Boolean(ok),
+    updatedAt: nowMs(),
+  });
+}
+
+function clearFinalizeProgress(token) {
+  finalizeProgressByToken.delete(token);
 }
 
 function escapeHtml(value) {
@@ -871,7 +893,7 @@ function renderRemoteConnectPage({ request }) {
       saving: '\u0421\u043e\u0445\u0440\u0430\u043d\u044f\u044e \u0441\u0435\u0441\u0441\u0438\u044e...',
       savedFallback: '\u0421\u0435\u0441\u0441\u0438\u044f \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0430.',
       progressTitle: '\u0421\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435 \u0441\u0435\u0441\u0441\u0438\u0438',
-      progressMessage: '\u041f\u043e\u0434\u0433\u043e\u0442\u0430\u0432\u043b\u0438\u0432\u0430\u044e cookies \u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u044f\u044e \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435...',
+      progressMessage: '\u041f\u043e\u0434\u0433\u043e\u0442\u0430\u0432\u043b\u0438\u0432\u0430\u044e cookies \u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u044f\u044e \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435...\n\u041d\u0435 \u0437\u0430\u043a\u0440\u044b\u0432\u0430\u0439\u0442\u0435 \u0441\u0442\u0440\u0430\u043d\u0438\u0446\u0443 \u0434\u043e \u043a\u043e\u043d\u0446\u0430 \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0438.',
       progressSuccess: '\u0423\u0441\u043f\u0435\u0448\u043d\u043e',
       progressFailed: '\u041d\u0435 \u0443\u0441\u043f\u0435\u0448\u043d\u043e',
       progressDoneMessage: '\u0421\u0435\u0441\u0441\u0438\u044f \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0430. \u041c\u043e\u0436\u043d\u043e \u0432\u0435\u0440\u043d\u0443\u0442\u044c\u0441\u044f \u0432 Discord.',
@@ -907,8 +929,7 @@ function renderRemoteConnectPage({ request }) {
     let viewportObjectUrl = '';
     let sliderHoldArmed = false;
     let sliderHeldPoint = null;
-    let progressTimer = null;
-    let progressStartedAt = 0;
+    let progressPoller = null;
     let saveInFlight = false;
 
     viewport.addEventListener('error', () => {
@@ -931,10 +952,10 @@ function renderRemoteConnectPage({ request }) {
       });
     }
 
-    function stopProgressAnimation() {
-      if (progressTimer) {
-        clearInterval(progressTimer);
-        progressTimer = null;
+    function stopProgressPolling() {
+      if (progressPoller) {
+        clearInterval(progressPoller);
+        progressPoller = null;
       }
     }
 
@@ -944,6 +965,18 @@ function renderRemoteConnectPage({ request }) {
       progressPercent.textContent = Math.round(safePercent) + '%';
     }
 
+    function updateProgressOverlay({ percent, message, detail }) {
+      if (message) {
+        progressMessage.textContent = message;
+      }
+      if (detail !== undefined) {
+        progressResult.textContent = detail || '';
+      }
+      if (percent !== undefined) {
+        setProgressValue(percent);
+      }
+    }
+
     function openProgressOverlay() {
       progressOverlay.hidden = false;
       progressCard.classList.remove('error');
@@ -951,32 +984,11 @@ function renderRemoteConnectPage({ request }) {
       progressTitle.textContent = labels.progressTitle;
       progressMessage.textContent = labels.progressMessage;
       progressResult.textContent = '';
-      progressStartedAt = Date.now();
-      setProgressValue(3);
-      stopProgressAnimation();
-      progressTimer = setInterval(() => {
-        const currentWidth = Number.parseFloat(progressFill.style.width || '0');
-        const elapsedMs = Date.now() - progressStartedAt;
-        const targetCap = elapsedMs < 1_500
-          ? 28
-          : elapsedMs < 3_500
-            ? 52
-            : elapsedMs < 6_000
-              ? 74
-              : elapsedMs < 9_000
-                ? 86
-                : 94;
-        if (currentWidth >= targetCap) {
-          return;
-        }
-        const remaining = targetCap - currentWidth;
-        const nextValue = currentWidth + Math.max(0.8, remaining * 0.16);
-        setProgressValue(nextValue);
-      }, 260);
+      setProgressValue(0);
     }
 
     function finishProgressOverlay({ ok, message }) {
-      stopProgressAnimation();
+      stopProgressPolling();
       setProgressValue(100);
       progressCard.classList.toggle('error', !ok);
       progressCloseBtn.hidden = ok;
@@ -1258,7 +1270,7 @@ function renderRemoteConnectPage({ request }) {
       progressOverlay.hidden = true;
       progressCard.classList.remove('error');
       progressResult.textContent = '';
-      stopProgressAnimation();
+      stopProgressPolling();
       setProgressValue(0);
       setStatus(labels.statusWaiting);
     });
@@ -1273,6 +1285,18 @@ function renderRemoteConnectPage({ request }) {
         hideInputModal();
         setControlsDisabled(true);
         openProgressOverlay();
+        stopProgressPolling();
+        progressPoller = setInterval(async () => {
+          try {
+            const progress = await api('/redeem/connect/' + token + '/finalize-progress');
+            updateProgressOverlay(progress);
+            if (progress.done) {
+              stopProgressPolling();
+            }
+          } catch (_) {
+            // Ignore transient polling errors while finalize request is still running.
+          }
+        }, 350);
         const result = await api('/redeem/connect/' + token + '/finalize', { method: 'POST' });
         const message = result.message || labels.savedFallback;
         finishProgressOverlay({ ok: true, message });
@@ -1613,20 +1637,40 @@ export function registerRedeemConnectRoutes(app) {
     await mutateConnectRequest(req.params.token, (draft) => {
       draft.status = 'processing';
     });
+    setFinalizeProgress(req.params.token, {
+      percent: 5,
+      message: 'Начинаю сохранение сессии...',
+      detail: 'Подготавливаю данные браузера.',
+    });
 
     try {
+      setFinalizeProgress(req.params.token, {
+        percent: 20,
+        message: 'Собираю cookies HoYoLab...',
+        detail: 'Проверяю текущую браузерную сессию.',
+      });
       const storageState = await hydrateAccountSession({
         context: session.context,
         page,
         games: request.games,
         onStep: (message) => {
           logToFile(`Remote browser hydration for ${getConnectActorLabel(request)}: ${message}`).catch(() => {});
+          setFinalizeProgress(req.params.token, {
+            percent: 35,
+            message: 'Подготавливаю storage state...',
+            detail: message,
+          });
         },
       });
 
       if (!hasHoYoLabCookies(storageState)) {
         throw new Error('HoYoLab cookies were not found in the remote browser session yet.');
       }
+      setFinalizeProgress(req.params.token, {
+        percent: 50,
+        message: 'Cookies найдены.',
+        detail: 'Сохраняю аккаунт в базе.',
+      });
 
       await upsertRedeemerAccount({
         accountId: request.accountId,
@@ -1637,11 +1681,21 @@ export function registerRedeemConnectRoutes(app) {
         server: request.server,
         storageState,
       });
+      setFinalizeProgress(req.params.token, {
+        percent: 70,
+        message: 'Аккаунт сохранен.',
+        detail: 'Обновляю связанные настройки.',
+      });
 
       if (!request.validationAccount && request.userId) {
         await upsertSubscriberPreferences(request.userId, request.userTag || '', {
           autoCheckIn: 'TRUE',
           autoCodeRedemption: 'TRUE',
+        });
+        setFinalizeProgress(req.params.token, {
+          percent: 80,
+          message: 'Настройки подписчика обновлены.',
+          detail: 'Запускаю follow-up задачи.',
         });
 
         const connectedGameTypes = (Array.isArray(request.games) ? request.games : [])
@@ -1649,6 +1703,11 @@ export function registerRedeemConnectRoutes(app) {
           .filter(Boolean);
 
         try {
+          setFinalizeProgress(req.params.token, {
+            percent: 88,
+            message: 'Выполняю авто check-in...',
+            detail: 'Почти готово.',
+          });
           await runAutoCheckInForUser(request.userId, (message, level = 'INFO') => {
             logToFile(`Redeem-connect follow-up: ${message}`, level).catch(() => {});
           });
@@ -1658,6 +1717,11 @@ export function registerRedeemConnectRoutes(app) {
 
         if (connectedGameTypes.length > 0) {
           try {
+            setFinalizeProgress(req.params.token, {
+              percent: 95,
+              message: 'Проверяю активные коды для аккаунта...',
+              detail: 'Финальный этап сохранения.',
+            });
             await redeemCurrentActiveCodesForSubscriber({
               userId: request.userId,
               gameTypes: connectedGameTypes,
@@ -1675,19 +1739,51 @@ export function registerRedeemConnectRoutes(app) {
         draft.usedAt = nowMs();
         draft.status = 'completed';
       });
+      setFinalizeProgress(req.params.token, {
+        percent: 100,
+        message: 'Сессия сохранена.',
+        detail: 'Можно вернуться в Discord.',
+        done: true,
+        ok: true,
+      });
       await closeRemoteBrowserSession(req.params.token);
       logToFile(`Remote browser connect completed for ${getConnectActorLabel(request)}: ${request.accountAlias} (${request.games.join(',')})`).catch(() => {});
       res.json({
         ok: true,
         message: '\u0421\u0435\u0441\u0441\u0438\u044f \u0443\u0441\u043f\u0435\u0448\u043d\u043e \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0430. \u042d\u0442\u0443 \u0441\u0442\u0440\u0430\u043d\u0438\u0446\u0443 \u043c\u043e\u0436\u043d\u043e \u0437\u0430\u043a\u0440\u044b\u0442\u044c \u0438 \u0432\u0435\u0440\u043d\u0443\u0442\u044c\u0441\u044f \u0432 Discord.',
       });
+      setTimeout(() => clearFinalizeProgress(req.params.token), 60_000);
     } catch (error) {
       await mutateConnectRequest(req.params.token, (draft) => {
         draft.status = 'pending';
       });
+      setFinalizeProgress(req.params.token, {
+        percent: Number.parseFloat(finalizeProgressByToken.get(req.params.token)?.percent || 0),
+        message: 'Сохранение не удалось.',
+        detail: error.message,
+        done: true,
+        ok: false,
+      });
       logToFile(`Remote browser connect failed for ${getConnectActorLabel(request)}: ${error.message}`, 'ERROR').catch(() => {});
       res.status(500).json({ error: error.message });
     }
+  });
+
+  app.get('/redeem/connect/:token/finalize-progress', async (req, res) => {
+    const request = await getConnectRequest(req.params.token);
+    if (!request) {
+      res.status(410).json({ error: '\u042d\u0442\u0430 \u0441\u0441\u044b\u043b\u043a\u0430 \u0443\u0434\u0430\u043b\u0435\u043d\u043d\u043e\u0433\u043e \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u044f \u043d\u0435\u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0442\u0435\u043b\u044c\u043d\u0430 \u0438\u043b\u0438 \u0443\u0436\u0435 \u0438\u0441\u0442\u0435\u043a\u043b\u0430.' });
+      return;
+    }
+
+    const progress = finalizeProgressByToken.get(req.params.token) || {
+      percent: 0,
+      message: 'Ожидаю запуск сохранения...',
+      detail: '',
+      done: false,
+      ok: false,
+    };
+    res.json(progress);
   });
 }
 

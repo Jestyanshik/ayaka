@@ -7,7 +7,9 @@ import { botConfig } from './config.js';
 import { logUserAction } from './logger.js';
 import * as CONSTS from './consts.js';
 import {
-  buildRedeemConnectUrl,
+  buildRedeemConnectUrl,
+
+
   createRedeemConnectRequest,
 } from './redeemer/connectFlow.js';
 import { listRedeemerAccounts } from './redeemer/accountStore.js';
@@ -503,7 +505,8 @@ export async function dispatchInteractionCommand({
       return true;
     case 'redeem-connect':
       await handleRedeemConnectInteraction({ interaction });
-      return true;
+      return true;
+
     case 'current_codes':
       await handleCurrentCodesInteraction({ interaction });
       return true;
