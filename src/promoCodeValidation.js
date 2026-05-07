@@ -16,6 +16,11 @@ const BLOCKED_CODE_SUBSTRINGS = [
   'VAGINA',
   'HITLER',
 ];
+const KNOWN_ALPHA_ONLY_PROMO_CODES = new Set([
+  'GENSHINGIFT',
+  'STARRAILGIFT',
+  'ZZZGIFT',
+]);
 
 export function parseCodesFromString(rawCodes) {
   return rawCodes
@@ -39,12 +44,14 @@ export function validatePromoCodes(codes) {
   for (const promoCodeInfo of codes) {
     const code = normalizePromoCode(promoCodeInfo.Code);
     const hasBlockedSubstring = BLOCKED_CODE_SUBSTRINGS.some((blocked) => code.includes(blocked));
+    const isSuspiciousAlphaOnlyCode = /^[A-Z]+$/u.test(code) && !KNOWN_ALPHA_ONLY_PROMO_CODES.has(code);
 
     if (
       code.length < MANUAL_CODE_MIN_LENGTH
       || code.length >= MANUAL_CODE_LIMIT
       || !PROMO_CODE_PATTERN.test(code)
       || hasBlockedSubstring
+      || isSuspiciousAlphaOnlyCode
     ) {
       invalidCodes.push(code);
     }

@@ -124,6 +124,13 @@ def is_placeholder_code(code: str) -> bool:
     return any(pattern in lowered for pattern in PLACEHOLDER_PATTERNS)
 
 
+KNOWN_ALPHA_ONLY_CODES = {
+    "GENSHINGIFT",
+    "STARRAILGIFT",
+    "ZZZGIFT",
+}
+
+
 def sanitize_code(raw_code: str) -> str | None:
     code = normalize_whitespace(unescape(raw_code))
     if not code or is_placeholder_code(code):
@@ -163,6 +170,9 @@ def looks_like_generic_code(raw_code: str) -> bool:
         "childnodes",
         "battlegrounds",
     }:
+        return False
+
+    if raw_code.isalpha() and raw_code.isupper() and raw_code.upper() not in KNOWN_ALPHA_ONLY_CODES:
         return False
 
     return not is_placeholder_code(raw_code)

@@ -68,6 +68,11 @@ const BLOCKED_CODE_SUBSTRINGS = [
   'VAGINA',
   'HITLER',
 ];
+const KNOWN_ALPHA_ONLY_PROMO_CODES = new Set([
+  'GENSHINGIFT',
+  'STARRAILGIFT',
+  'ZZZGIFT',
+]);
 
 function parsePromoCodes(data) {
   return data
@@ -231,6 +236,41 @@ function isSuspiciousCodeDescription(description) {
   ]);
 
   return lowValueLabels.has(lowered);
+}
+
+function isRewardLikeDescription(description) {
+  const normalized = String(description || '').trim();
+  if (!normalized) {
+    return false;
+  }
+
+  const lowered = normalized.toLowerCase();
+  return normalized.includes(',')
+    || /\d/u.test(normalized)
+    || lowered.includes('reward')
+    || lowered.includes('primogem')
+    || lowered.includes('stellar jade')
+    || lowered.includes('polychrome')
+    || lowered.includes('mora')
+    || lowered.includes('enhancement ore');
+}
+
+function isSuspiciousParserCodeEntry(code, description, source) {
+  const normalizedSource = normalizeSource(source).toLowerCase();
+  if (normalizedSource !== 'parser') {
+    return false;
+  }
+
+  const normalizedCode = normalizePromoCodeToken(code);
+  if (!normalizedCode) {
+    return true;
+  }
+
+  if (/^[A-Z]+$/u.test(normalizedCode)) {
+    return !KNOWN_ALPHA_ONLY_PROMO_CODES.has(normalizedCode) && !isRewardLikeDescription(description);
+  }
+
+  return false;
 }
 
 function sleep(ms) {
@@ -829,6 +869,49 @@ async function formatBooleanColumnCells(sheets, spreadsheetId, sheetTitle, updat
   );
 }
 
+async function sortPromoCodeSheetByActive(sheets, spreadsheetId, sheetTitle) {
+  const sheet = await getSheetMetadata(sheets, spreadsheetId, sheetTitle);
+  await runGoogleRequest(
+    () => sheets.spreadsheets.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        requests: [
+          {
+            sortRange: {
+              range: {
+                sheetId: sheet.properties.sheetId,
+                startRowIndex: 1,
+                startColumnIndex: 0,
+                endColumnIndex: 9,
+              },
+              sortSpecs: [
+                {
+                  dimensionIndex: 6,
+                  sortOrder: 'DESCENDING',
+                },
+                {
+                  dimensionIndex: 2,
+                  sortOrder: 'DESCENDING',
+                },
+              ],
+            },
+          },
+        ],
+      },
+    }),
+    { label: `Sort ${sheetTitle} by active status` },
+  );
+}
+
+async function sortAllPromoCodeSheets() {
+  const { sheets, spreadsheetId } = await ensureSheetsReady();
+  await Promise.all([
+    sortPromoCodeSheetByActive(sheets, spreadsheetId, SHEET_NAMES.Genshin_Impact_Codes),
+    sortPromoCodeSheetByActive(sheets, spreadsheetId, SHEET_NAMES.Honkai_Star_Rail_Codes),
+    sortPromoCodeSheetByActive(sheets, spreadsheetId, SHEET_NAMES.Zenless_Zone_Zero_Codes),
+  ]);
+}
+
 function parseUpdatedRowNumbers(updatedRange = '') {
   const match = String(updatedRange).match(/![A-Z]+(?<start>\d+):[A-Z]+(?<end>\d+)$/u);
   if (!match?.groups) {
@@ -886,6 +969,7 @@ async function updatePromoCodeValidation(sheetTitle, updates) {
     6,
     'active status',
   );
+  await sortPromoCodeSheetByActive(sheets, spreadsheetId, sheetTitle);
 }
 
 async function markCodesAsSent(sheets, spreadsheetId, sheetTitle, rowNumbers) {
@@ -927,7 +1011,8 @@ async function markCodesAsSent(sheets, spreadsheetId, sheetTitle, rowNumbers) {
 
 async function importCodes(sheetTitle, data, { source = 'parser' } = {}) {
   const { sheets, spreadsheetId } = await ensureSheetsReady();
-  const parsedCodes = parsePromoCodes(data);
+  await cleanupMalformedPromoCodeRows(sheets, spreadsheetId, sheetTitle);
+  const parsedCodes = parsePromoCodes(data).filter(({ code, description }) => !isSuspiciousParserCodeEntry(code, description, source));
 
   if (parsedCodes.length === 0) {
     return [];
@@ -980,6 +1065,7 @@ async function importCodes(sheetTitle, data, { source = 'parser' } = {}) {
     if (descriptionUpdates.length > 0) {
       await updateCodeDescriptions(sheets, spreadsheetId, sheetTitle, descriptionUpdates);
     }
+    await sortPromoCodeSheetByActive(sheets, spreadsheetId, sheetTitle);
     return [];
   }
 
@@ -993,6 +1079,7 @@ async function importCodes(sheetTitle, data, { source = 'parser' } = {}) {
     sheetTitle,
     newCodes.map(({ code, description, addedAt, source: rowSource }) => [code, description, addedAt, 'false', '', rowSource, '', '', '']),
   );
+  await sortPromoCodeSheetByActive(sheets, spreadsheetId, sheetTitle);
 
   return newCodes.map(({ code }) => code);
 }
@@ -1090,6 +1177,7 @@ async function refreshPromoCodeBooleanFormatting(sheetTitle) {
 
   await formatBooleanColumnCells(sheets, spreadsheetId, sheetTitle, sentUpdates, 3, 'sent status');
   await formatBooleanColumnCells(sheets, spreadsheetId, sheetTitle, activeUpdates, 6, 'active status');
+  await sortPromoCodeSheetByActive(sheets, spreadsheetId, sheetTitle);
 }
 
 async function refreshAllPromoCodeBooleanFormatting() {
@@ -1103,12 +1191,11 @@ async function markPromoCodesSent(sheetTitle, rowNumbers) {
   return markCodesAsSent(sheets, spreadsheetId, sheetTitle, rowNumbers);
 }
 
-async function deletePromoCodeRows(sheetTitle, rowNumbers) {
+async function deletePromoCodeRowsWithClient(sheets, spreadsheetId, sheetTitle, rowNumbers) {
   if (!rowNumbers.length) {
     return;
   }
 
-  const { sheets, spreadsheetId } = await ensureSheetsReady();
   const spreadsheet = await runGoogleRequest(
     () => sheets.spreadsheets.get({ spreadsheetId }),
     { label: `Load spreadsheet metadata for deleting rows in ${sheetTitle}` },
@@ -1144,6 +1231,70 @@ async function deletePromoCodeRows(sheetTitle, rowNumbers) {
       { label: `Delete row ${rowNumber} from ${sheetTitle}` },
     );
   }
+}
+
+async function deletePromoCodeRows(sheetTitle, rowNumbers) {
+  const { sheets, spreadsheetId } = await ensureSheetsReady();
+  await deletePromoCodeRowsWithClient(sheets, spreadsheetId, sheetTitle, rowNumbers);
+  await sortPromoCodeSheetByActive(sheets, spreadsheetId, sheetTitle);
+}
+
+async function cleanupMalformedPromoCodeRows(sheets, spreadsheetId, sheetTitle) {
+  const response = await runGoogleRequest(
+    () => sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: `${sheetTitle}!A2:I`,
+    }),
+    { label: `Read rows for malformed code cleanup in ${sheetTitle}` },
+  );
+
+  const rows = response.data.values ?? [];
+  const rowNumbersToDelete = rows
+    .map((row, index) => {
+      const rowNumber = index + 2;
+      const code = normalizePromoCodeToken(row[0]);
+      const description = row[1]?.trim() || '';
+      const source = row[5]?.trim() || '';
+      const hasAnyData = row.some((cell) => String(cell ?? '').trim() !== '');
+
+      if (!hasAnyData) {
+        return null;
+      }
+
+      if (!code) {
+        return rowNumber;
+      }
+
+      if (isSuspiciousParserCodeEntry(code, description, source)) {
+        return rowNumber;
+      }
+
+      return null;
+    })
+    .filter((rowNumber) => Number.isInteger(rowNumber));
+
+  if (!rowNumbersToDelete.length) {
+    return 0;
+  }
+
+  await deletePromoCodeRowsWithClient(sheets, spreadsheetId, sheetTitle, rowNumbersToDelete);
+  return rowNumbersToDelete.length;
+}
+
+async function cleanupAllMalformedPromoCodeRows() {
+  const { sheets, spreadsheetId } = await ensureSheetsReady();
+  const [genshin, hsr, zzz] = await Promise.all([
+    cleanupMalformedPromoCodeRows(sheets, spreadsheetId, SHEET_NAMES.Genshin_Impact_Codes),
+    cleanupMalformedPromoCodeRows(sheets, spreadsheetId, SHEET_NAMES.Honkai_Star_Rail_Codes),
+    cleanupMalformedPromoCodeRows(sheets, spreadsheetId, SHEET_NAMES.Zenless_Zone_Zero_Codes),
+  ]);
+
+  return {
+    genshin,
+    hsr,
+    zzz,
+    total: genshin + hsr + zzz,
+  };
 }
 
 async function listSubscribersFromSheet() {
@@ -1843,4 +1994,6 @@ export const ListRedeemerAccounts = () => getRedeemerAccountRows();
 export const ReplaceRedeemerAccountsSheet = (accounts) => syncRedeemerAccountsSheet(accounts);
 export const ReadLegacyRedeemerAccountSessions = () => readLegacyRedeemerAccountSessions();
 export const CleanSuspiciousCodeDescriptions = () => cleanSuspiciousCodeDescriptions();
+export const CleanupMalformedPromoCodeRows = () => cleanupAllMalformedPromoCodeRows();
+export const SortAllPromoCodeSheets = () => sortAllPromoCodeSheets();
 export const RefreshAllPromoCodeBooleanFormatting = () => refreshAllPromoCodeBooleanFormatting();

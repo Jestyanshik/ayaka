@@ -908,6 +908,7 @@ function renderRemoteConnectPage({ request }) {
     let sliderHoldArmed = false;
     let sliderHeldPoint = null;
     let progressTimer = null;
+    let progressStartedAt = 0;
     let saveInFlight = false;
 
     viewport.addEventListener('error', () => {
@@ -950,20 +951,28 @@ function renderRemoteConnectPage({ request }) {
       progressTitle.textContent = labels.progressTitle;
       progressMessage.textContent = labels.progressMessage;
       progressResult.textContent = '';
-      setProgressValue(8);
+      progressStartedAt = Date.now();
+      setProgressValue(3);
       stopProgressAnimation();
       progressTimer = setInterval(() => {
         const currentWidth = Number.parseFloat(progressFill.style.width || '0');
-        if (currentWidth >= 92) {
+        const elapsedMs = Date.now() - progressStartedAt;
+        const targetCap = elapsedMs < 1_500
+          ? 28
+          : elapsedMs < 3_500
+            ? 52
+            : elapsedMs < 6_000
+              ? 74
+              : elapsedMs < 9_000
+                ? 86
+                : 94;
+        if (currentWidth >= targetCap) {
           return;
         }
-        const nextValue = currentWidth < 40
-          ? currentWidth + 9
-          : currentWidth < 70
-            ? currentWidth + 5
-            : currentWidth + 2;
+        const remaining = targetCap - currentWidth;
+        const nextValue = currentWidth + Math.max(0.8, remaining * 0.16);
         setProgressValue(nextValue);
-      }, 420);
+      }, 260);
     }
 
     function finishProgressOverlay({ ok, message }) {

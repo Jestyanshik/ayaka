@@ -312,6 +312,10 @@ function buildViewerHtml(basePath) {
       dot.classList.toggle('live', Boolean(live));
     }
 
+    function showViewerMessage(message) {
+      logRoot.innerHTML = '<div class="empty">' + escapeHtmlClient(message) + '</div>';
+    }
+
     function syncTabs() {
       const current = streamFilterSelect.value === 'ALL' ? 'main' : streamFilterSelect.value;
       for (const button of tabButtons) {
@@ -498,6 +502,19 @@ function buildViewerHtml(basePath) {
       return source;
     }
 
+    window.addEventListener('error', (event) => {
+      const message = event?.error?.message || event?.message || 'Unknown viewer error';
+      setStatus('viewer error', false);
+      showViewerMessage('Viewer error: ' + message);
+    });
+
+    window.addEventListener('unhandledrejection', (event) => {
+      const reason = event?.reason;
+      const message = reason?.message || String(reason || 'Unknown promise rejection');
+      setStatus('viewer error', false);
+      showViewerMessage('Viewer error: ' + message);
+    });
+
     document.getElementById('clear').addEventListener('click', () => {
       allEntries = [];
       logRoot.innerHTML = '<div class="empty">Screen cleared. New logs will keep appearing at the top.</div>';
@@ -558,6 +575,7 @@ function buildViewerHtml(basePath) {
       })
       .catch((error) => {
         setStatus(error.message, false);
+        showViewerMessage(error.message);
       });
   </script>
 </body>
