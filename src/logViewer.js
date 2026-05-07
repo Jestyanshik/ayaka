@@ -160,6 +160,8 @@ function buildViewerHtml(basePath) {
       background: rgba(255,255,255,.02);
       border-radius: 12px;
       padding: 10px 12px;
+      display: grid;
+      gap: 8px;
     }
     .entry.INFO { border-left-color: var(--info); }
     .entry.WARN { border-left-color: var(--warn); }
@@ -171,17 +173,43 @@ function buildViewerHtml(basePath) {
       font-weight: 700;
       margin-left: 8px;
     }
-    .entry .meta .channel {
-      margin-left: 8px;
-      color: var(--accent);
-      font-weight: 700;
-    }
     .meta {
       color: var(--muted);
-      margin-bottom: 4px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
     }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-size: 12px;
+      line-height: 1.2;
+      background: rgba(255,255,255,.03);
+      color: var(--text);
+    }
+    .badge.level-INFO { color: var(--info); }
+    .badge.level-WARN { color: var(--warn); }
+    .badge.level-ERROR { color: var(--error); }
+    .badge.channel-main { color: var(--accent); }
+    .badge.channel-promo { color: #7ee787; }
+    .badge.channel-pm2-out { color: #4dabf7; }
+    .badge.channel-pm2-error { color: #ff8787; }
     .msg {
       color: var(--text);
+      white-space: pre-wrap;
+      overflow-x: auto;
+      padding: 10px 12px;
+      margin: 0;
+      border-radius: 10px;
+      background: rgba(6, 10, 16, .48);
+      border: 1px solid rgba(255,255,255,.05);
+    }
+    .msg.stack {
+      font-size: 13px;
     }
     .empty {
       color: var(--muted);
@@ -265,6 +293,15 @@ function buildViewerHtml(basePath) {
     let allEntries = [];
     let source;
     let pm2PollTimer = null;
+
+    function escapeHtmlClient(value) {
+      return String(value || '')
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&#39;');
+    }
 
     function isUserRequest(entry) {
       return String(entry.message || '').includes('USER_ACTION');
@@ -357,13 +394,23 @@ function buildViewerHtml(basePath) {
       }
 
       const level = entry.level || 'INFO';
+      const channel = entry.channel || 'main';
       const isRequest = isUserRequest(entry);
+      const message = String(entry.message || '');
       const node = document.createElement('article');
       node.className = 'entry ' + level + (isRequest ? ' request' : '');
       node.innerHTML =
-        '<div class="meta">[' + entry.timestamp + '] [' + level + ']<span class="channel">' + (entry.channel || 'main') + '</span></div>' +
-        '<div class="msg"></div>';
-      node.querySelector('.msg').textContent = entry.message;
+        '<div class="meta">' +
+          '<span class="badge">' + escapeHtmlClient(entry.timestamp || '--.--.---- --:--:--') + '</span>' +
+          '<span class="badge level-' + escapeHtmlClient(level) + '">' + escapeHtmlClient(level) + '</span>' +
+          '<span class="badge channel-' + escapeHtmlClient(channel) + '">' + escapeHtmlClient(channel) + '</span>' +
+        '</div>' +
+        '<pre class="msg"></pre>';
+      const msgNode = node.querySelector('.msg');
+      msgNode.textContent = message;
+      if (message.includes('\n')) {
+        msgNode.classList.add('stack');
+      }
       return node;
     }
 

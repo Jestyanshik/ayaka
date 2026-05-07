@@ -135,6 +135,28 @@ function parseLogLine(line) {
   };
 }
 
+function parseLogLines(lines) {
+  const entries = [];
+
+  for (const rawLine of lines) {
+    const line = String(rawLine || '');
+    if (!line) {
+      continue;
+    }
+
+    if (!LOG_LINE_RE.test(line) && entries.length > 0) {
+      const previous = entries[entries.length - 1];
+      previous.message = `${previous.message}\n${line}`;
+      previous.formatted = `${previous.formatted}\n${line}`;
+      continue;
+    }
+
+    entries.push(parseLogLine(line));
+  }
+
+  return entries.filter(Boolean);
+}
+
 async function appendLogLine(line, filePath = files.botLog) {
   const stream = await getWriteStream(filePath);
 
@@ -178,9 +200,7 @@ async function readLogEntries({
         ? lines.slice(-limit)
         : lines;
 
-      return limitedLines
-        .map(parseLogLine)
-        .filter(Boolean);
+      return parseLogLines(limitedLines);
     } finally {
       await fileHandle.close();
     }
