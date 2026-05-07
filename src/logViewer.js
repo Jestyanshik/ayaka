@@ -16,9 +16,37 @@ function escapeHtml(value) {
     .replaceAll("'", '&#39;');
 }
 
-function buildViewerHtml(basePath) {
+function renderServerEntry(entry) {
+  const level = entry.level || 'INFO';
+  const channel = entry.channel || 'main';
+  const isRequest = String(entry.message || '').includes('USER_ACTION');
+  const message = String(entry.message || '');
+
+  return `<article class="entry ${escapeHtml(level)}${isRequest ? ' request' : ''}">
+      <div class="meta">
+        <span class="badge">${escapeHtml(entry.timestamp || '--.--.---- --:--:--')}</span>
+        <span class="badge level-${escapeHtml(level)}">${escapeHtml(level)}</span>
+        <span class="badge channel-${escapeHtml(channel)}">${escapeHtml(channel)}</span>
+      </div>
+      <pre class="msg${message.includes('\n') ? ' stack' : ''}">${escapeHtml(message)}</pre>
+    </article>`;
+}
+
+function serializeForScript(value) {
+  return JSON.stringify(value).replaceAll('<', '\\u003c');
+}
+
+function buildViewerHtml(basePath, {
+  initialEntries = [],
+  initialStatus = 'connecting',
+  initialMessage = '',
+} = {}) {
   const recentApi = `${basePath}/api/recent`;
   const streamUrlBase = `${basePath}/stream`;
+  const initialLogHtml = initialEntries.length > 0
+    ? initialEntries.map(renderServerEntry).join('')
+    : `<div class="empty">${escapeHtml(initialMessage || 'Loading logs...')}</div>`;
+  const initialEntriesJson = serializeForScript(initialEntries);
 
   return `<!doctype html>
 <html lang="en">
@@ -239,7 +267,7 @@ function buildViewerHtml(basePath) {
         <h1>${escapeHtml(logViewerConfig.title)}</h1>
         <div class="status">
           <span id="dot" class="dot"></span>
-          <span id="status-text">connecting</span>
+          <span id="status-text">${escapeHtml(initialStatus)}</span>
         </div>
       </div>
       <div class="tabs">
@@ -274,9 +302,10 @@ function buildViewerHtml(basePath) {
       </div>
     </section>
     <section class="log-panel">
-      <div id="log"><div class="empty">Loading logs...</div></div>
+      <div id="log">${initialLogHtml}</div>
     </section>
   </div>
+  <script id="initial-entries-data" type="application/json">${initialEntriesJson}</script>
   <script>
     const logRoot = document.getElementById('log');
     const levelSelect = document.getElementById('level');
@@ -448,6 +477,14 @@ function buildViewerHtml(basePath) {
       }
       return node;
     }
+
+    try {
+      const initialEntriesNode = document.getElementById('initial-entries-data');
+      const parsedInitialEntries = initialEntriesNode ? JSON.parse(initialEntriesNode.textContent || '[]') : [];
+      if (Array.isArray(parsedInitialEntries) && parsedInitialEntries.length > 0) {
+        allEntries = parsedInitialEntries;
+      }
+    } catch {}
 
     function paintEntries() {
       logRoot.innerHTML = '';
@@ -674,8 +711,34 @@ export function registerLogViewerRoutes(app) {
     ? logViewerConfig.path
     : `/${logViewerConfig.path}`;
 
-  app.get(basePath, authorizeLogViewer, (_req, res) => {
-    res.type('html').send(buildViewerHtml(basePath));
+  app.get(basePath, authorizeLogViewer, async (_req, res) => {
+    try {
+      const entries = await readRecentLogs({
+        limit: logViewerConfig.recentLimit,
+        maxBytes: logViewerConfig.recentBytes,
+        filePath: files.botLog,
+      });
+      const initialEntries = entries
+        .map((entry) => ({ ...entry, channel: 'main' }))
+        .reverse();
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+      res.type('html').send(buildViewerHtml(basePath, {
+        initialEntries,
+        initialStatus: initialEntries.length > 0 ? 'showing recent logs' : 'loading recent logs',
+        initialMessage: 'No logs yet.',
+      }));
+    } catch (error) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+      res.type('html').send(buildViewerHtml(basePath, {
+        initialEntries: [],
+        initialStatus: 'viewer preload failed',
+        initialMessage: `Viewer preload failed: ${error.message}`,
+      }));
+    }
   });
 
   app.get(`${basePath}/api/recent`, authorizeLogViewer, async (_req, res, next) => {
