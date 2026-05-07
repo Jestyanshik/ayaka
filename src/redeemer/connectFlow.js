@@ -678,6 +678,7 @@ function renderRemoteConnectPage({ request }) {
     start: '\u0417\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u044c \u0443\u0434\u0430\u043b\u0435\u043d\u043d\u044b\u0439 \u0431\u0440\u0430\u0443\u0437\u0435\u0440',
     refresh: '\u041e\u0431\u043d\u043e\u0432\u0438\u0442\u044c \u043a\u0430\u0434\u0440',
     openInput: '\u041e\u0442\u043a\u0440\u044b\u0442\u044c \u043e\u043a\u043d\u043e \u0432\u0432\u043e\u0434\u0430',
+    holdSlider: '\u0412\u0437\u044f\u0442\u044c \u0441\u043b\u0430\u0439\u0434\u0435\u0440',
     back: '\u041d\u0430\u0437\u0430\u0434',
     reload: '\u041f\u0435\u0440\u0435\u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c',
     scrollUp: '\u041f\u0440\u043e\u043a\u0440\u0443\u0442\u0438\u0442\u044c \u0432\u0432\u0435\u0440\u0445',
@@ -701,7 +702,7 @@ function renderRemoteConnectPage({ request }) {
     `\u041d\u0430\u0436\u043c\u0438 <strong>${text.start}</strong>.`,
     '\u041a\u043e\u0433\u0434\u0430 \u043e\u0442\u043a\u0440\u044b\u043b\u0441\u044f \u044d\u043a\u0440\u0430\u043d \u043d\u0430\u0433\u0440\u0430\u0434, \u043d\u0430\u0436\u043c\u0438 \u043d\u0430 \u043e\u0431\u043b\u0430\u0441\u0442\u044c <strong>Day 1</strong> \u0438\u043b\u0438 \u043d\u0430 \u043a\u043d\u043e\u043f\u043a\u0443 \u0432\u0445\u043e\u0434\u0430, \u0447\u0442\u043e\u0431\u044b \u043f\u043e\u044f\u0432\u0438\u043b\u043e\u0441\u044c \u043e\u043a\u043d\u043e \u0430\u0432\u0442\u043e\u0440\u0438\u0437\u0430\u0446\u0438\u0438.',
     '\u041d\u0430\u0436\u043c\u0438 \u043d\u0430 \u043f\u043e\u043b\u0435 \u043b\u043e\u0433\u0438\u043d\u0430 \u0438\u043b\u0438 \u043f\u0430\u0440\u043e\u043b\u044f \u043d\u0430 \u0441\u043a\u0440\u0438\u043d\u0448\u043e\u0442\u0435, \u0447\u0442\u043e\u0431\u044b \u043e\u0442\u043a\u0440\u044b\u0442\u044c \u0432\u0432\u043e\u0434 \u0432 \u043d\u043e\u0432\u043e\u043c \u043e\u043a\u043d\u0435.',
-    '\u0427\u0442\u043e\u0431\u044b \u0434\u0432\u0438\u043d\u0443\u0442\u044c \u0441\u043b\u0430\u0439\u0434\u0435\u0440, \u043d\u0430\u0436\u043c\u0438\u0442\u0435 \u041f\u041a\u041c \u043f\u043e \u0441\u043b\u0430\u0439\u0434\u0435\u0440\u0443 \u0438 \u0437\u0430\u0442\u0435\u043c \u041b\u041a\u041c \u043f\u043e \u043c\u0435\u0441\u0442\u0443 \u043a\u0443\u0434\u0430 \u0445\u043e\u0442\u0438\u0442\u0435 \u043f\u043e\u0434\u0432\u0438\u043d\u0443\u0442\u044c \u0441\u043b\u0430\u0439\u0434\u0435\u0440.',
+    `\u0415\u0441\u043b\u0438 \u043f\u043e\u044f\u0432\u0438\u043b\u0430\u0441\u044c captcha <strong>Slide to complete the puzzle</strong>, \u043d\u0430\u0436\u043c\u0438 <strong>${text.holdSlider}</strong>, \u043f\u043e\u0442\u043e\u043c \u043d\u0430\u0436\u043c\u0438 \u043d\u0430 \u0441\u0438\u043d\u044e\u044e \u043a\u043d\u043e\u043f\u043a\u0443 \u0441\u043b\u0430\u0439\u0434\u0435\u0440\u0430 \u0438 \u0437\u0430\u0442\u0435\u043c \u043d\u0430 \u043c\u0435\u0441\u0442\u043e, \u043a\u0443\u0434\u0430 \u0435\u0433\u043e \u043d\u0443\u0436\u043d\u043e \u0434\u043e\u0442\u0430\u0449\u0438\u0442\u044c.`,
     `\u041f\u043e\u0441\u043b\u0435 \u0432\u0445\u043e\u0434\u0430 \u043d\u0430\u0436\u043c\u0438 <strong>${text.saveSession}</strong>.`,
   ].map((step) => `<li>${step}</li>`).join('');
 
@@ -804,6 +805,7 @@ function renderRemoteConnectPage({ request }) {
         <button class="primary" id="start-btn" type="button">${text.start}</button>
         <button id="refresh-btn" type="button">${text.refresh}</button>
         <button id="open-input-btn" type="button">${text.openInput}</button>
+        <button id="hold-slider-btn" type="button">${text.holdSlider}</button>
         <div class="row">
           <button id="back-btn" type="button">${text.back}</button>
           <button id="reload-btn" type="button">${text.reload}</button>
@@ -865,6 +867,8 @@ function renderRemoteConnectPage({ request }) {
     let pendingDragPoint = null;
     let ignoreNextViewportClick = false;
     let viewportObjectUrl = '';
+    let sliderHoldArmed = false;
+    let sliderHeldPoint = null;
 
     viewport.addEventListener('error', () => {
       setStatus('\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c \u043a\u0430\u0434\u0440 \u0443\u0434\u0430\u043b\u0435\u043d\u043d\u043e\u0433\u043e \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u0430. \u041f\u043e\u043f\u0440\u043e\u0431\u0443\u0439 \u043d\u0430\u0436\u0430\u0442\u044c \u00ab\u041e\u0431\u043d\u043e\u0432\u0438\u0442\u044c \u043a\u0430\u0434\u0440\u00bb.');
@@ -1032,6 +1036,29 @@ function renderRemoteConnectPage({ request }) {
     }
 
     function handleViewportTap(x, y) {
+      if (sliderHeldPoint) {
+        const targetPoint = { x, y };
+        return postAction('dragmove', targetPoint)
+          .then(() => postAction('dragend', targetPoint))
+          .then(() => {
+            sliderHeldPoint = null;
+            sliderHoldArmed = false;
+            hideInputModal();
+            setStatus('Слайдер отпущен. Обновляю кадр...');
+            return refreshState();
+          });
+      }
+
+      if (sliderHoldArmed) {
+        return postAction('dragstart', { x, y }).then(() => {
+          sliderHeldPoint = { x, y };
+          sliderHoldArmed = false;
+          hideInputModal();
+          setStatus('Слайдер взят. Теперь кликни по месту, куда его нужно дотащить.');
+          return refreshState();
+        });
+      }
+
       return postAction('click', { x, y }).then((result) => {
         const hitField = result?.hitField || {};
         const focusedField = result?.focusedField || {};
@@ -1055,6 +1082,21 @@ function renderRemoteConnectPage({ request }) {
     });
     document.getElementById('open-input-btn').addEventListener('click', () => {
       showInputModal();
+    });
+    document.getElementById('hold-slider-btn').addEventListener('click', () => {
+      if (sliderHeldPoint) {
+        runAction('dragend', sliderHeldPoint)
+          .then(() => {
+            sliderHeldPoint = null;
+            sliderHoldArmed = false;
+            setStatus('Слайдер отпущен. Режим слайдера выключен.');
+          })
+          .catch((error) => setStatus(error.message));
+        return;
+      }
+
+      sliderHoldArmed = true;
+      setStatus('Режим слайдера включен. Нажми на синюю кнопку слайдера на кадре.');
     });
     document.getElementById('back-btn').addEventListener('click', () => {
       runAction('back').catch((error) => setStatus(error.message));
