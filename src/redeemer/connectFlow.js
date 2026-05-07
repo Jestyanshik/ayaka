@@ -1249,9 +1249,11 @@ export function registerRedeemConnectRoutes(app) {
         type: 'jpeg',
         quality: 60,
       });
+      const screenshotBuffer = Buffer.isBuffer(screenshot) ? screenshot : Buffer.from(screenshot);
       res.setHeader('Content-Type', 'image/jpeg');
       res.setHeader('Cache-Control', 'no-store');
-      res.send(screenshot);
+      res.setHeader('Content-Length', String(screenshotBuffer.length));
+      res.end(screenshotBuffer);
     } catch (error) {
       res.status(500).send(error.message);
     }
