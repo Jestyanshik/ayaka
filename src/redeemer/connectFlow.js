@@ -905,7 +905,7 @@ function renderRemoteConnectPage({ request }) {
           viewport.hidden = false;
           viewport.src = '/redeem/connect/' + token + '/screenshot?ts=' + Date.now();
         }
-        setStatus('Статус: ' + (state.started ? labels.statusStarted : labels.statusWaiting) + '\n' + labels.statusUrl + ': ' + (state.url || labels.urlFallback) + '\n' + labels.statusPage + ': ' + (state.title || labels.pageFallback));
+        setStatus('\\u0421\\u0442\\u0430\\u0442\\u0443\\u0441: ' + (state.started ? labels.statusStarted : labels.statusWaiting) + '\\n' + labels.statusUrl + ': ' + (state.url || labels.urlFallback) + '\\n' + labels.statusPage + ': ' + (state.title || labels.pageFallback));
       } finally {
         refreshInFlight = false;
       }
