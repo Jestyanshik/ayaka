@@ -293,6 +293,7 @@ function buildViewerHtml(basePath) {
     let allEntries = [];
     let source;
     let pm2PollTimer = null;
+    let streamConnectTimer = null;
 
     function escapeHtmlClient(value) {
       return String(value || '')
@@ -310,6 +311,36 @@ function buildViewerHtml(basePath) {
     function setStatus(text, live) {
       statusText.textContent = text;
       dot.classList.toggle('live', Boolean(live));
+    }
+
+    function stopPolling() {
+      if (pm2PollTimer) {
+        clearInterval(pm2PollTimer);
+        pm2PollTimer = null;
+      }
+    }
+
+    function closeStream() {
+      if (streamConnectTimer) {
+        clearTimeout(streamConnectTimer);
+        streamConnectTimer = null;
+      }
+
+      if (source) {
+        source.close();
+        source = null;
+      }
+    }
+
+    function startPolling(stream, status = 'polling logs') {
+      stopPolling();
+      closeStream();
+      setStatus(status, false);
+      pm2PollTimer = setInterval(() => {
+        loadRecent().catch((error) => {
+          setStatus(error.message, false);
+        });
+      }, 5000);
     }
 
     function showViewerMessage(message) {
@@ -465,34 +496,41 @@ function buildViewerHtml(basePath) {
     }
 
     function connectStream() {
-      if (pm2PollTimer) {
-        clearInterval(pm2PollTimer);
-        pm2PollTimer = null;
-      }
-
-      if (source) {
-        source.close();
-      }
+      stopPolling();
+      closeStream();
 
       const stream = streamFilterSelect.value === 'ALL' ? 'all' : streamFilterSelect.value;
       if (stream === 'pm2') {
-        setStatus('polling pm2 logs', true);
-        pm2PollTimer = setInterval(() => {
-          loadRecent().catch((error) => {
-            setStatus(error.message, false);
-          });
-        }, 5000);
+        startPolling(stream, 'polling pm2 logs');
         return null;
       }
 
       const streamUrl = token
         ? '${streamUrlBase}?token=' + encodeURIComponent(token) + '&stream=' + encodeURIComponent(stream)
         : '${streamUrlBase}?stream=' + encodeURIComponent(stream);
+      setStatus('starting live stream', false);
       source = new EventSource(streamUrl);
+      streamConnectTimer = setTimeout(() => {
+        startPolling(stream, 'stream stalled, polling logs');
+      }, 4000);
 
-      source.onopen = () => setStatus('live', true);
-      source.addEventListener('ready', () => setStatus('live', true));
-      source.onerror = () => setStatus('reconnecting', false);
+      source.onopen = () => {
+        if (streamConnectTimer) {
+          clearTimeout(streamConnectTimer);
+          streamConnectTimer = null;
+        }
+        setStatus('live', true);
+      };
+      source.addEventListener('ready', () => {
+        if (streamConnectTimer) {
+          clearTimeout(streamConnectTimer);
+          streamConnectTimer = null;
+        }
+        setStatus('live', true);
+      });
+      source.onerror = () => {
+        startPolling(stream, 'live stream unavailable, polling logs');
+      };
       source.onmessage = (event) => {
         try {
           prependEntry(JSON.parse(event.data));
@@ -681,6 +719,7 @@ export function registerLogViewerRoutes(app) {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
     res.write('retry: 2000\n');
     res.write('event: ready\n');
