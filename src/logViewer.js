@@ -487,6 +487,7 @@ function buildViewerHtml(basePath) {
       source = new EventSource(streamUrl);
 
       source.onopen = () => setStatus('live', true);
+      source.addEventListener('ready', () => setStatus('live', true));
       source.onerror = () => setStatus('reconnecting', false);
       source.onmessage = (event) => {
         try {
@@ -663,6 +664,9 @@ export function registerLogViewerRoutes(app) {
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
+    res.write('retry: 2000\n');
+    res.write('event: ready\n');
+    res.write('data: {"ok":true}\n\n');
 
     const stream = String(req.query.stream || 'main').toLowerCase();
     const unsubscribers = [];

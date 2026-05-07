@@ -757,6 +757,17 @@ function renderRemoteConnectPage({ request }) {
     .input-mode { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
     .input-mode button.active { background: #4f46e5; border-color: #4f46e5; }
     .input-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .progress-overlay[hidden] { display: none; }
+    .progress-overlay { position: absolute; inset: 0; background: rgba(6, 10, 18, .92); display: grid; place-items: center; padding: 18px; z-index: 3; }
+    .progress-card { width: min(460px, calc(100% - 24px)); background: #111827; border: 1px solid #334155; border-radius: 18px; box-shadow: 0 20px 48px rgba(0,0,0,.35); padding: 20px; display: grid; gap: 14px; text-align: center; }
+    .progress-card h3 { margin: 0; font-size: 22px; color: #fff; }
+    .progress-card p { margin: 0; color: #b7c1d1; }
+    .progress-track { width: 100%; height: 14px; border-radius: 999px; background: #1f2937; overflow: hidden; border: 1px solid #334155; }
+    .progress-fill { width: 0%; height: 100%; background: linear-gradient(90deg, #4f46e5 0%, #22c55e 100%); transition: width .25s ease; }
+    .progress-card.error .progress-fill { background: linear-gradient(90deg, #b91c1c 0%, #ef4444 100%); }
+    .progress-percent { font-weight: 700; color: #fff; }
+    .progress-result { min-height: 24px; white-space: pre-wrap; color: #dbe7ff; }
+    .progress-close[hidden] { display: none; }
     @media (max-width: 1080px) {
       .wrap { grid-template-columns: 1fr; }
       .viewport-shell { min-height: 400px; }
@@ -795,6 +806,18 @@ function renderRemoteConnectPage({ request }) {
               <button id="modal-cancel-btn" type="button">${text.cancel}</button>
               <button class="primary" id="modal-submit-btn" type="button">${text.submit}</button>
             </div>
+          </div>
+        </div>
+        <div class="progress-overlay" id="progress-overlay" hidden>
+          <div class="progress-card" id="progress-card">
+            <h3 id="progress-title">Сохранение сессии</h3>
+            <p id="progress-message">Подготавливаю cookies и проверяю сохранение...</p>
+            <div class="progress-track" aria-hidden="true">
+              <div class="progress-fill" id="progress-fill"></div>
+            </div>
+            <div class="progress-percent" id="progress-percent">0%</div>
+            <div class="progress-result" id="progress-result"></div>
+            <button class="progress-close" id="progress-close-btn" type="button" hidden>${text.cancel}</button>
           </div>
         </div>
       </div>
@@ -847,15 +870,30 @@ function renderRemoteConnectPage({ request }) {
       enterTextFirst: '\u0412\u0432\u0435\u0434\u0438\u0442\u0435 \u0442\u0435\u043a\u0441\u0442 \u043f\u0435\u0440\u0435\u0434 \u043e\u0442\u043f\u0440\u0430\u0432\u043a\u043e\u0439.',
       saving: '\u0421\u043e\u0445\u0440\u0430\u043d\u044f\u044e \u0441\u0435\u0441\u0441\u0438\u044e...',
       savedFallback: '\u0421\u0435\u0441\u0441\u0438\u044f \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0430.',
+      progressTitle: '\u0421\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435 \u0441\u0435\u0441\u0441\u0438\u0438',
+      progressMessage: '\u041f\u043e\u0434\u0433\u043e\u0442\u0430\u0432\u043b\u0438\u0432\u0430\u044e cookies \u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u044f\u044e \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435...',
+      progressSuccess: '\u0423\u0441\u043f\u0435\u0448\u043d\u043e',
+      progressFailed: '\u041d\u0435 \u0443\u0441\u043f\u0435\u0448\u043d\u043e',
+      progressDoneMessage: '\u0421\u0435\u0441\u0441\u0438\u044f \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0430. \u041c\u043e\u0436\u043d\u043e \u0432\u0435\u0440\u043d\u0443\u0442\u044c\u0441\u044f \u0432 Discord.',
+      progressFailedPrefix: '\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c: ',
     })};
     const viewport = document.getElementById('viewport');
     const placeholder = document.getElementById('placeholder');
     const statusNode = document.getElementById('status');
     const inputModal = document.getElementById('input-modal');
+    const progressOverlay = document.getElementById('progress-overlay');
+    const progressCard = document.getElementById('progress-card');
+    const progressTitle = document.getElementById('progress-title');
+    const progressMessage = document.getElementById('progress-message');
+    const progressFill = document.getElementById('progress-fill');
+    const progressPercent = document.getElementById('progress-percent');
+    const progressResult = document.getElementById('progress-result');
+    const progressCloseBtn = document.getElementById('progress-close-btn');
     const modalInput = document.getElementById('modal-input');
     const modalTitle = document.getElementById('input-modal-title');
     const modalHint = document.getElementById('input-modal-hint');
     const modalTextBtn = document.getElementById('modal-text-btn');
+    const controlButtons = Array.from(document.querySelectorAll('button'));
     let viewportSize = { width: 1280, height: 900 };
     let pollTimer = null;
     let refreshInFlight = false;
@@ -869,6 +907,8 @@ function renderRemoteConnectPage({ request }) {
     let viewportObjectUrl = '';
     let sliderHoldArmed = false;
     let sliderHeldPoint = null;
+    let progressTimer = null;
+    let saveInFlight = false;
 
     viewport.addEventListener('error', () => {
       setStatus('\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c \u043a\u0430\u0434\u0440 \u0443\u0434\u0430\u043b\u0435\u043d\u043d\u043e\u0433\u043e \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u0430. \u041f\u043e\u043f\u0440\u043e\u0431\u0443\u0439 \u043d\u0430\u0436\u0430\u0442\u044c \u00ab\u041e\u0431\u043d\u043e\u0432\u0438\u0442\u044c \u043a\u0430\u0434\u0440\u00bb.');
@@ -882,6 +922,60 @@ function renderRemoteConnectPage({ request }) {
       inputModal.hidden = true;
       modalInput.value = '';
       setInputMode();
+    }
+
+    function setControlsDisabled(disabled) {
+      controlButtons.forEach((button) => {
+        button.disabled = disabled;
+      });
+    }
+
+    function stopProgressAnimation() {
+      if (progressTimer) {
+        clearInterval(progressTimer);
+        progressTimer = null;
+      }
+    }
+
+    function setProgressValue(percent) {
+      const safePercent = Math.max(0, Math.min(100, Number(percent) || 0));
+      progressFill.style.width = safePercent + '%';
+      progressPercent.textContent = Math.round(safePercent) + '%';
+    }
+
+    function openProgressOverlay() {
+      progressOverlay.hidden = false;
+      progressCard.classList.remove('error');
+      progressCloseBtn.hidden = true;
+      progressTitle.textContent = labels.progressTitle;
+      progressMessage.textContent = labels.progressMessage;
+      progressResult.textContent = '';
+      setProgressValue(8);
+      stopProgressAnimation();
+      progressTimer = setInterval(() => {
+        const currentWidth = Number.parseFloat(progressFill.style.width || '0');
+        if (currentWidth >= 92) {
+          return;
+        }
+        const nextValue = currentWidth < 40
+          ? currentWidth + 9
+          : currentWidth < 70
+            ? currentWidth + 5
+            : currentWidth + 2;
+        setProgressValue(nextValue);
+      }, 420);
+    }
+
+    function finishProgressOverlay({ ok, message }) {
+      stopProgressAnimation();
+      setProgressValue(100);
+      progressCard.classList.toggle('error', !ok);
+      progressCloseBtn.hidden = ok;
+      progressTitle.textContent = ok ? labels.progressSuccess : labels.progressFailed;
+      progressMessage.textContent = ok
+        ? labels.progressDoneMessage
+        : labels.progressFailedPrefix + message;
+      progressResult.textContent = message || '';
     }
 
     function setInputMode() {
@@ -1151,13 +1245,37 @@ function renderRemoteConnectPage({ request }) {
         hideInputModal();
       }
     });
+    progressCloseBtn.addEventListener('click', () => {
+      progressOverlay.hidden = true;
+      progressCard.classList.remove('error');
+      progressResult.textContent = '';
+      stopProgressAnimation();
+      setProgressValue(0);
+      setStatus(labels.statusWaiting);
+    });
     document.getElementById('save-btn').addEventListener('click', async () => {
+      if (saveInFlight) {
+        return;
+      }
+
+      saveInFlight = true;
       try {
         setStatus(labels.saving);
+        hideInputModal();
+        setControlsDisabled(true);
+        openProgressOverlay();
         const result = await api('/redeem/connect/' + token + '/finalize', { method: 'POST' });
-        setStatus(result.message || labels.savedFallback);
+        const message = result.message || labels.savedFallback;
+        finishProgressOverlay({ ok: true, message });
+        setStatus(message);
       } catch (error) {
+        finishProgressOverlay({ ok: false, message: error.message });
         setStatus(error.message);
+      } finally {
+        saveInFlight = false;
+        if (!progressCloseBtn.hidden) {
+          setControlsDisabled(false);
+        }
       }
     });
     viewport.addEventListener('pointerdown', (event) => {
