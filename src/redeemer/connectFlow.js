@@ -839,6 +839,10 @@ function renderRemoteConnectPage({ request }) {
     let pendingDragPoint = null;
     let ignoreNextViewportClick = false;
 
+    viewport.addEventListener('error', () => {
+      setStatus('\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c \u043a\u0430\u0434\u0440 \u0443\u0434\u0430\u043b\u0435\u043d\u043d\u043e\u0433\u043e \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u0430. \u041f\u043e\u043f\u0440\u043e\u0431\u0443\u0439 \u043d\u0430\u0436\u0430\u0442\u044c \u00ab\u041e\u0431\u043d\u043e\u0432\u0438\u0442\u044c \u043a\u0430\u0434\u0440\u00bb.');
+    });
+
     function setStatus(message) {
       statusNode.textContent = message;
     }
@@ -1246,12 +1250,12 @@ export function registerRedeemConnectRoutes(app) {
     try {
       touchRemoteBrowserSession(session);
       const screenshot = await page.screenshot({
-        type: 'jpeg',
-        quality: 60,
+        type: 'png',
       });
       const screenshotBuffer = Buffer.isBuffer(screenshot) ? screenshot : Buffer.from(screenshot);
-      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Content-Type', 'image/png');
       res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Disposition', 'inline; filename=\"remote-browser.png\"');
       res.setHeader('Content-Length', String(screenshotBuffer.length));
       res.end(screenshotBuffer);
     } catch (error) {
