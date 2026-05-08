@@ -9,6 +9,7 @@ import { listRedeemerAccounts, upsertRedeemerAccount } from './accountStore.js';
 import { redeemCurrentActiveCodesForSubscriber } from './autoRedeem.js';
 import { runAutoCheckInForUser } from './autoCheckIn.js';
 import { getRedeemGame } from './constants.js';
+import { probeStorageStateForGame } from './directRedeem.js';
 import { loadPlaywright } from './playwrightLoader.js';
 import { resolveHoYoverseAccountProfile } from './sessionProfile.js';
 import { hasHoYoLabCookies, hydrateAccountSession } from './sessionHydration.js';
@@ -1739,7 +1740,50 @@ export function registerRedeemConnectRoutes(app) {
         accountId: '',
       }));
       if (!profile.accountId && !profile.accountName) {
-        throw new Error('Saved cookies do not confirm an authenticated HoYoLab account yet. Reopen the login page, make sure you are signed in, and save again.');
+        const requestedGames = Array.isArray(request.games)
+          ? [...new Set(request.games.map((game) => String(game || '').trim().toLowerCase()).filter(Boolean))]
+          : [];
+        let gameProbeSucceeded = false;
+
+        for (const gameKey of requestedGames) {
+          try {
+            setFinalizeProgress(req.params.token, {
+              percent: 42,
+              message: 'Проверяю, работает ли сессия для игры...',
+              detail: `Пробую подтвердить сессию через ${gameKey.toUpperCase()}.`,
+            });
+            const probe = await probeStorageStateForGame({
+              storageState,
+              gameKey,
+              server: request.server || '',
+              onStep: (message) => {
+                logToFile(`Remote browser probe for ${getConnectActorLabel(request)} game=${gameKey}: ${message}`).catch(() => {});
+              },
+            });
+
+            if (probe.ok) {
+              gameProbeSucceeded = true;
+              logToFile(
+                `Remote browser fallback probe succeeded for ${getConnectActorLabel(request)} game=${gameKey} classification=${probe.classification}`,
+              ).catch(() => {});
+              break;
+            }
+
+            logToFile(
+              `Remote browser fallback probe failed for ${getConnectActorLabel(request)} game=${gameKey} classification=${probe.classification} text=${probe.result?.text || '(empty)'}`,
+              'ERROR',
+            ).catch(() => {});
+          } catch (error) {
+            logToFile(
+              `Remote browser fallback probe crashed for ${getConnectActorLabel(request)} game=${gameKey}: ${error.message}`,
+              'ERROR',
+            ).catch(() => {});
+          }
+        }
+
+        if (!gameProbeSucceeded) {
+          throw new Error('Saved cookies do not confirm an authenticated HoYoLab account yet. Reopen the login page, make sure you are signed in, and save again.');
+        }
       }
       setFinalizeProgress(req.params.token, {
         percent: 50,

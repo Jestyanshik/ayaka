@@ -323,6 +323,110 @@ export function classifyGenshinApiResult(message, retcode) {
   return classifyCommonApiResult(message, retcode);
 }
 
+export async function probeStorageStateForGame({
+  storageState,
+  gameKey,
+  server = '',
+  onStep = () => {},
+}) {
+  const config = DIRECT_GAME_CONFIGS[gameKey];
+  if (!config) {
+    throw new Error(`Direct redeem is not configured for game "${gameKey}".`);
+  }
+
+  const cookieHeader = buildCookieHeader(storageState);
+  if (!cookieHeader) {
+    return {
+      ok: false,
+      classification: 'not_authenticated',
+      role: null,
+      result: {
+        source: 'cookies',
+        text: 'Stored session does not contain cookies.',
+      },
+    };
+  }
+
+  const observedResponses = [];
+  const selectedServer = server || config.roleRegions[0]?.server || '';
+
+  onStep('Verifying stored HoYoverse session');
+  const verifyResponse = await requestJson({
+    url: config.verifyUrl,
+    method: 'POST',
+    cookieHeader,
+    headers: {
+      referer: config.refererOrigin,
+      'content-type': 'application/json',
+      ...config.buildVerifyHeaders(),
+    },
+    body: {},
+    observedResponses,
+  });
+
+  const verifyRetcode = verifyResponse.json?.retcode;
+  const verifyMessage = verifyResponse.json?.message || '';
+  const verifyClassification = classifyCommonApiResult(verifyMessage, verifyRetcode);
+  let resolvedRole = null;
+
+  if (verifyRetcode !== 0 && gameKey === 'zzz' && verifyClassification === 'not_authenticated') {
+    onStep('ZZZ verifyCookieToken returned not_authenticated. Trying role lookup before rejecting the session.');
+    resolvedRole = await resolveRole({
+      config,
+      cookieHeader,
+      server: selectedServer,
+      observedResponses,
+      onStep,
+    });
+
+    if (resolvedRole?.role) {
+      onStep('ZZZ role lookup succeeded despite verifyCookieToken failure.');
+      return {
+        ok: true,
+        classification: 'role_resolved',
+        role: resolvedRole.role,
+        result: {
+          source: 'role',
+          text: 'Role lookup succeeded despite verifyCookieToken failure.',
+        },
+        observedResponses: observedResponses.slice(-8),
+      };
+    }
+  }
+
+  if (verifyRetcode !== 0) {
+    return {
+      ok: false,
+      classification: verifyClassification,
+      role: null,
+      result: {
+        source: 'verifyCookieToken',
+        text: verifyMessage,
+      },
+      observedResponses: observedResponses.slice(-8),
+    };
+  }
+
+  resolvedRole = await resolveRole({
+    config,
+    cookieHeader,
+    server: selectedServer,
+    observedResponses,
+    onStep,
+  });
+
+  return {
+    ok: Boolean(resolvedRole?.role),
+    classification: resolvedRole?.role ? 'verified' : 'character_required',
+    role: resolvedRole?.role || null,
+    result: {
+      source: resolvedRole?.role ? 'role' : 'character_required',
+      text: resolvedRole?.role ? 'Role lookup succeeded.' : 'Select character',
+    },
+    observedResponses: observedResponses.slice(-8),
+  };
+}
+
 async function redeemCodeDirect({
   accountId,
   gameKey,
