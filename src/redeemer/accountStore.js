@@ -80,10 +80,6 @@ function isUsableHydratedAccount(account) {
     return false;
   }
 
-  if (/^validation-\d{15,20}-/u.test(account.id)) {
-    return false;
-  }
-
   if (!account.server || isEncryptedSessionBlob(account.server)) {
     return false;
   }
