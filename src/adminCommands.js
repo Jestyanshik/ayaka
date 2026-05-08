@@ -8,7 +8,6 @@ import {
   GetPendingCodeInfosGI,
   GetPendingCodeInfosHSR,
   GetPendingCodeInfosZZZ,
-  ListRedeemerAccounts,
   MarkCodesSentGI,
   MarkCodesSentHSR,
   MarkCodesSentZZZ,
@@ -23,6 +22,7 @@ import {
   buildRedeemConnectUrl,
   createRedeemConnectRequest,
 } from './redeemer/connectFlow.js';
+import { listRedeemerAccounts } from './redeemer/accountStore.js';
 import { getRedeemGame, getRedeemServer } from './redeemer/constants.js';
 
 function formatStatusLine(label, count) {
@@ -168,18 +168,18 @@ async function handleSheetsCheckCommand(message, logToFile) {
 
 async function handleSheetAccountsCommand(message, logToFile) {
   try {
-    const rows = await ListRedeemerAccounts();
-    const accountIds = rows
-      .map((row) => String(row.accountId || '').trim())
+    const accounts = await listRedeemerAccounts();
+    const accountIds = accounts
+      .map((account) => String(account.id || '').trim())
       .filter(Boolean);
 
     if (accountIds.length === 0) {
-      await sendAdminResponse(message, 'Sheet `redeemer_accounts` is empty.');
+      await sendAdminResponse(message, 'Loaded redeemer accounts list is empty.');
       return;
     }
 
     const lines = [
-      `redeemer_accounts: ${accountIds.length} account(s)`,
+      `loaded redeemer_accounts: ${accountIds.length} account(s)`,
       ...accountIds.map((accountId) => `- ${accountId}`),
     ];
 
