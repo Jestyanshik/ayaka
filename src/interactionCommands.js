@@ -402,13 +402,25 @@ export async function handleRedeemConnectInteraction({ interaction }) {
   const loginGame = games[0];
   const gameLabels = games.map((gameKey) => getRedeemGame(gameKey).label);
 
-  const request = await createRedeemConnectRequest({
-    userId: interaction.user.id,
-    userTag: interaction.user.username || interaction.user.tag,
-    game: loginGame,
-    games,
-    server: server.label,
-  });
+  let request;
+  try {
+    request = await createRedeemConnectRequest({
+      userId: interaction.user.id,
+      userTag: interaction.user.username || interaction.user.tag,
+      game: loginGame,
+      games,
+      server: server.label,
+    });
+  } catch (error) {
+    if (error?.code === 'REDEEM_CONNECT_BUSY') {
+      await interaction.editReply({
+        content: 'Бот сейчас занят другим `/redeem-connect` процессом. Попробуй снова, когда текущее подключение завершится.',
+      });
+      return;
+    }
+
+    throw error;
+  }
 
   const connectUrl = buildRedeemConnectUrl(request.token);
 

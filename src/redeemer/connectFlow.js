@@ -17,6 +17,7 @@ const remoteBrowserSessions = new Map();
 const finalizeProgressByToken = new Map();
 let connectRequestsLoaded = false;
 let connectRequestsWriteQueue = Promise.resolve();
+const MAX_ACTIVE_REDEEM_CONNECT_REQUESTS = 1;
 const BLANK_POPUP_CLOSE_DELAY_MS = 1500;
 const REMOTE_BROWSER_IDLE_TTL_MS = 10 * 60 * 1000;
 const REMOTE_DRAG_THRESHOLD_PX = 24;
@@ -80,6 +81,15 @@ function mapRedeemGameKeyToConst(gameKey) {
     default:
       return null;
   }
+}
+
+function getGameTypesForAccounts(accounts) {
+  return [...new Set(
+    (Array.isArray(accounts) ? accounts : [])
+      .flatMap((account) => (Array.isArray(account.games) ? account.games : []))
+      .map((gameKey) => mapRedeemGameKeyToConst(gameKey))
+      .filter(Boolean),
+  )];
 }
 
 function buildValidationAccountId(accountAlias) {
@@ -230,6 +240,22 @@ function persistConnectRequests() {
   return connectRequestsWriteQueue;
 }
 
+function isConnectRequestActive(request) {
+  if (!request) {
+    return false;
+  }
+
+  if (Number(request.expiresAt || 0) <= nowMs()) {
+    return false;
+  }
+
+  return request.status === 'pending' || request.status === 'processing';
+}
+
+function getActiveConnectRequests() {
+  return [...pendingConnectRequests.values()].filter(isConnectRequestActive);
+}
+
 async function mutateConnectRequest(token, mutate) {
   await loadConnectRequests();
   const request = pendingConnectRequests.get(token);
@@ -243,6 +269,25 @@ async function mutateConnectRequest(token, mutate) {
   return request;
 }
 
+async function removeConnectRequest(token, { reason = '' } = {}) {
+  await loadConnectRequests();
+  const existing = pendingConnectRequests.get(token);
+  if (!existing) {
+    return false;
+  }
+
+  pendingConnectRequests.delete(token);
+  clearFinalizeProgress(token);
+  await closeRemoteBrowserSession(token).catch(() => {});
+  await persistConnectRequests();
+
+  if (reason) {
+    logToFile(`Redeem-connect request ${token} removed: ${reason}`).catch(() => {});
+  }
+
+  return true;
+}
+
 export async function createRedeemConnectRequest({
   userId,
   userTag,
@@ -254,6 +299,28 @@ export async function createRedeemConnectRequest({
 }) {
   await loadConnectRequests();
   cleanupExpiredConnectRequests();
+  const normalizedUserId = String(userId || '').trim();
+  const activeRequests = getActiveConnectRequests();
+  const sameUserActiveRequests = normalizedUserId
+    ? activeRequests.filter((request) => String(request.userId || '').trim() === normalizedUserId)
+    : [];
+  const conflictingActiveRequests = normalizedUserId
+    ? activeRequests.filter((request) => String(request.userId || '').trim() !== normalizedUserId)
+    : activeRequests;
+
+  if (conflictingActiveRequests.length >= MAX_ACTIVE_REDEEM_CONNECT_REQUESTS) {
+    const error = new Error('Bot занят другим пользователем. Попробуй позже, когда текущее подключение завершится.');
+    error.code = 'REDEEM_CONNECT_BUSY';
+    throw error;
+  }
+
+  for (const activeRequest of sameUserActiveRequests) {
+    await removeConnectRequest(
+      activeRequest.token,
+      { reason: `replaced by a newer request for user ${normalizedUserId}` },
+    );
+  }
+
   const token = crypto.randomBytes(24).toString('hex');
   const normalizedGames = Array.isArray(games) && games.length > 0 ? [...new Set(games)] : [game];
   const existingAccounts = await listRedeemerAccounts().catch(() => []);
@@ -1698,9 +1765,15 @@ export function registerRedeemConnectRoutes(app) {
           detail: 'Запускаю follow-up задачи.',
         });
 
-        const connectedGameTypes = (Array.isArray(request.games) ? request.games : [])
-          .map((gameKey) => mapRedeemGameKeyToConst(gameKey))
-          .filter(Boolean);
+        const linkedAccounts = await listRedeemerAccounts();
+        const subscriberAccounts = linkedAccounts.filter((account) => (
+          String(account.ownerUserId || '').trim() === String(request.userId || '').trim()
+          && account.sessionStateEnc
+        ));
+        const connectedGameTypes = getGameTypesForAccounts(subscriberAccounts);
+        logToFile(
+          `Redeem-connect backfill prepared: user=${request.userId} accounts=${subscriberAccounts.length} games=${connectedGameTypes.join(',') || 'none'}`,
+        ).catch(() => {});
 
         try {
           setFinalizeProgress(req.params.token, {
@@ -1722,13 +1795,16 @@ export function registerRedeemConnectRoutes(app) {
               message: 'Проверяю активные коды для аккаунта...',
               detail: 'Финальный этап сохранения.',
             });
-            await redeemCurrentActiveCodesForSubscriber({
+            const backfillSummaries = await redeemCurrentActiveCodesForSubscriber({
               userId: request.userId,
               gameTypes: connectedGameTypes,
               logToFile: (message, level = 'INFO') => {
                 logToFile(`Redeem-connect follow-up: ${message}`, level).catch(() => {});
               },
             });
+            logToFile(
+              `Redeem-connect backfill finished: user=${request.userId} ${backfillSummaries.map((summary) => `${summary.label}:a=${summary.activeCodes},t=${summary.attempted},s=${summary.success},r=${summary.alreadyRedeemed},f=${summary.failed}${summary.skipped ? `,skip=${summary.reason}` : ''}`).join(' | ') || 'no-summaries'}`,
+            ).catch(() => {});
           } catch (error) {
             logToFile(`Redeem-connect follow-up active-code backfill failed for ${getConnectActorLabel(request)}: ${error.message}`, 'ERROR').catch(() => {});
           }

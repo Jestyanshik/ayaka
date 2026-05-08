@@ -183,13 +183,14 @@ function buildViewerHtml(basePath, {
   initialMessage = '',
 } = {}) {
   const recentApi = `${basePath}/api/recent`;
+  const streamApi = `${basePath}/stream`;
   const initialLogHtml = initialEntries.length > 0
     ? renderEntriesMarkup(initialEntries)
     : `<div class="empty">${escapeHtml(initialMessage || 'Loading logs...')}</div>`;
   const initialEntriesJson = serializeForScript(initialEntries);
   const subscriberOptionsJson = serializeForScript(subscriberOptions);
   const subscriberOptionsHtml = subscriberOptions
-    .map((option) => `<option value="${escapeHtml(option.value)}">${escapeHtml(option.label)}</option>`)
+    .map((option) => `<option value="${escapeHtml(option.value)}" data-user-id="${escapeHtml(option.userId || '')}" data-username="${escapeHtml(option.username || '')}">${escapeHtml(option.label)}</option>`)
     .join('');
 
   return `<!doctype html>
@@ -442,6 +443,7 @@ function buildViewerHtml(basePath, {
     let allEntries = [];
     let subscriberOptions = [];
     let pm2PollTimer = null;
+    let liveStream = null;
 
     function escapeHtmlClient(value) {
       return String(value || '')
@@ -468,7 +470,15 @@ function buildViewerHtml(basePath, {
       }
     }
 
+    function closeLiveStream() {
+      if (liveStream) {
+        liveStream.close();
+        liveStream = null;
+      }
+    }
+
     function startPolling(status = 'обновляю логи') {
+      closeLiveStream();
       stopPolling();
       setStatus(status, false);
       pm2PollTimer = setInterval(() => {
@@ -518,9 +528,23 @@ function buildViewerHtml(basePath, {
       });
     }
 
+    function getSelectedSubscriberMeta() {
+      const selectedOptionNode = subscriberFilterSelect.selectedOptions?.[0];
+      const value = String(subscriberFilterSelect.value || '');
+      const optionFromState = subscriberOptions.find((option) => option.value === value);
+      const derivedUserId = selectedOptionNode?.dataset?.userId || '';
+      const derivedUsername = selectedOptionNode?.dataset?.username || '';
+
+      return {
+        value,
+        userId: String(optionFromState?.userId || derivedUserId || '').trim(),
+        username: String(optionFromState?.username || derivedUsername || '').trim().toLowerCase(),
+      };
+    }
+
     function passesSubscriberFilter(entry) {
-      const selected = subscriberFilterSelect.value;
-      if (selected === 'ALL') {
+      const selectedSubscriber = getSelectedSubscriberMeta();
+      if (selectedSubscriber.value === 'ALL') {
         return true;
       }
 
@@ -530,9 +554,17 @@ function buildViewerHtml(basePath, {
         entry.message || '',
       ].join(' ').toLowerCase();
 
-      if (selected === 'SUBSCRIBERS') {
-        return subscriberOptions
-          .filter((option) => option.value.startsWith('USER:'))
+      if (selectedSubscriber.value === 'SUBSCRIBERS') {
+        const knownSubscribers = subscriberOptions.length > 0
+          ? subscriberOptions
+          : Array.from(subscriberFilterSelect.options).map((option) => ({
+            value: option.value,
+            userId: option.dataset.userId || '',
+            username: option.dataset.username || '',
+          }));
+
+        return knownSubscribers
+          .filter((option) => String(option.value || '').startsWith('USER:'))
           .some((option) => {
             const userId = String(option.userId || '').trim();
             const username = String(option.username || '').trim().toLowerCase();
@@ -540,14 +572,12 @@ function buildViewerHtml(basePath, {
           });
       }
 
-      const selectedOption = subscriberOptions.find((option) => option.value === selected);
-      if (!selectedOption) {
-        return true;
+      if (!selectedSubscriber.userId && !selectedSubscriber.username) {
+        return false;
       }
 
-      const userId = String(selectedOption.userId || '').trim();
-      const username = String(selectedOption.username || '').trim().toLowerCase();
-      return (userId && haystack.includes(userId)) || (username && haystack.includes(username));
+      return (selectedSubscriber.userId && haystack.includes(selectedSubscriber.userId))
+        || (selectedSubscriber.username && haystack.includes(selectedSubscriber.username));
     }
 
     function passesFilters(entry) {
@@ -680,6 +710,21 @@ function buildViewerHtml(basePath, {
       paintEntries();
     }
 
+    function appendEntry(entry) {
+      if (!entry || typeof entry !== 'object') {
+        return;
+      }
+
+      const entryId = String(entry.id || '');
+      if (entryId && allEntries.some((existingEntry) => String(existingEntry.id || '') === entryId)) {
+        return;
+      }
+
+      allEntries = [entry, ...allEntries];
+      updateDateOptions();
+      paintEntries();
+    }
+
     async function loadRecent({ silent = false } = {}) {
       if (!silent) {
         setStatus('загружаю логи', false);
@@ -717,6 +762,44 @@ function buildViewerHtml(basePath, {
       }
     }
 
+    function startLiveStream() {
+      closeLiveStream();
+      stopPolling();
+
+      const stream = streamFilterSelect.value === 'ALL' ? 'all' : streamFilterSelect.value;
+      if (stream === 'pm2') {
+        startPolling('РѕР±РЅРѕРІР»СЏСЋ PM2 Р»РѕРіРё');
+        return;
+      }
+
+      const query = new URLSearchParams({ stream });
+      if (token) {
+        query.set('token', token);
+      }
+
+      liveStream = new EventSource('${streamApi}?' + query.toString());
+      setStatus('Р¶РёРІРѕРµ РѕР±РЅРѕРІР»РµРЅРёРµ Р»РѕРіРѕРІ', true);
+
+      liveStream.addEventListener('ready', () => {
+        setStatus('Р¶РёРІРѕРµ РѕР±РЅРѕРІР»РµРЅРёРµ Р»РѕРіРѕРІ', true);
+      });
+
+      liveStream.onmessage = (event) => {
+        try {
+          const entry = JSON.parse(event.data || '{}');
+          appendEntry(entry);
+          setStatus('Р¶РёРІРѕРµ РѕР±РЅРѕРІР»РµРЅРёРµ Р»РѕРіРѕРІ', true);
+        } catch {
+          setStatus('viewer stream parse error', false);
+        }
+      };
+
+      liveStream.onerror = () => {
+        closeLiveStream();
+        startPolling('stream reconnect via polling');
+      };
+    }
+
     window.addEventListener('error', (event) => {
       const message = event?.error?.message || event?.message || 'Unknown viewer error';
       setStatus('viewer error', false);
@@ -737,13 +820,15 @@ function buildViewerHtml(basePath, {
         setStatus(error.message, false);
         showViewerMessage(error.message);
       });
+      startLiveStream();
     });
     dateFilterSelect.addEventListener('change', paintEntries);
     searchQueryInput.addEventListener('input', paintEntries);
 
     loadRecent()
       .then(() => {
-        startPolling('автообновление логов');
+        startLiveStream();
+        return;
       })
       .catch((error) => {
         setStatus(error.message, false);
