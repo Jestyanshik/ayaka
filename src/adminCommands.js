@@ -8,6 +8,7 @@ import {
   GetPendingCodeInfosGI,
   GetPendingCodeInfosHSR,
   GetPendingCodeInfosZZZ,
+  ListRedeemerAccounts,
   MarkCodesSentGI,
   MarkCodesSentHSR,
   MarkCodesSentZZZ,
@@ -165,6 +166,48 @@ async function handleSheetsCheckCommand(message, logToFile) {
   }
 }
 
+async function handleSheetAccountsCommand(message, logToFile) {
+  try {
+    const rows = await ListRedeemerAccounts();
+    const accountIds = rows
+      .map((row) => String(row.accountId || '').trim())
+      .filter(Boolean);
+
+    if (accountIds.length === 0) {
+      await sendAdminResponse(message, 'Sheet `redeemer_accounts` is empty.');
+      return;
+    }
+
+    const lines = [
+      `redeemer_accounts: ${accountIds.length} account(s)`,
+      ...accountIds.map((accountId) => `- ${accountId}`),
+    ];
+
+    const chunks = [];
+    let currentChunk = '';
+    for (const line of lines) {
+      const nextChunk = currentChunk ? `${currentChunk}\n${line}` : line;
+      if (nextChunk.length > 1800) {
+        chunks.push(currentChunk);
+        currentChunk = line;
+      } else {
+        currentChunk = nextChunk;
+      }
+    }
+
+    if (currentChunk) {
+      chunks.push(currentChunk);
+    }
+
+    for (const chunk of chunks) {
+      await sendAdminResponse(message, chunk);
+    }
+  } catch (error) {
+    logToFile(`Sheet accounts command failed: ${error.message}`, 'ERROR');
+    await sendAdminResponse(message, `Sheet accounts check failed: ${error.message}`);
+  }
+}
+
 function normalizeRevalidationTargets(rawArgs) {
   const allowedTargets = new Set(['genshin', 'hsr', 'zzz']);
   const providedArgs = rawArgs
@@ -308,6 +351,7 @@ async function handleHelpCommand(message) {
     '`!status` - show pending codes and subscribers',
     '`!subs` - show subscriber count and a short subscriber preview',
     '`!sheetscheck` - verify Google Sheets connectivity',
+    '`!sheet` - show `Account ID` values from Google Sheet `redeemer_accounts`',
     '`!dailylogin` - manually run the daily HoYoLab auto check-in job',
     '`!revalidatecodes [all|genshin|hsr|zzz]` - manually run promo code revalidation',
     '`!notifycodes [all|genshin|hsr|zzz]` - send all active codes to subscribers via DM',
@@ -521,6 +565,11 @@ export async function handleAdminMessageCommand({
 
   if (command === '!sheetscheck') {
     await handleSheetsCheckCommand(message, logToFile);
+    return true;
+  }
+
+  if (command === '!sheet') {
+    await handleSheetAccountsCommand(message, logToFile);
     return true;
   }
 
