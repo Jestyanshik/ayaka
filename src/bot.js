@@ -280,6 +280,7 @@ export class DiscordBot {
       '!status',
       '!subs',
       '!sheetscheck',
+      '!sheet',
       '!dailylogin',
       '!revalidatecodes',
       '!help',
