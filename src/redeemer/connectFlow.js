@@ -10,6 +10,7 @@ import { redeemCurrentActiveCodesForSubscriber } from './autoRedeem.js';
 import { runAutoCheckInForUser } from './autoCheckIn.js';
 import { getRedeemGame } from './constants.js';
 import { loadPlaywright } from './playwrightLoader.js';
+import { resolveHoYoverseAccountProfile } from './sessionProfile.js';
 import { hasHoYoLabCookies, hydrateAccountSession } from './sessionHydration.js';
 
 const pendingConnectRequests = new Map();
@@ -1731,7 +1732,14 @@ export function registerRedeemConnectRoutes(app) {
       });
 
       if (!hasHoYoLabCookies(storageState)) {
-        throw new Error('HoYoLab cookies were not found in the remote browser session yet.');
+        throw new Error('HoYoLab auth cookies were not found in the remote browser session yet. Finish login on HoYoLab and try saving again.');
+      }
+      const profile = await resolveHoYoverseAccountProfile(storageState).catch(() => ({
+        accountName: '',
+        accountId: '',
+      }));
+      if (!profile.accountId && !profile.accountName) {
+        throw new Error('Saved cookies do not confirm an authenticated HoYoLab account yet. Reopen the login page, make sure you are signed in, and save again.');
       }
       setFinalizeProgress(req.params.token, {
         percent: 50,

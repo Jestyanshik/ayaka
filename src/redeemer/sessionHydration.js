@@ -8,6 +8,18 @@ const CHECK_IN_PAGE_URLS = {
   hsr: 'https://act.hoyolab.com/bbs/event/signin/hkrpg/index.html?act_id=e202303301540311',
   zzz: 'https://act.hoyolab.com/bbs/event/signin/zzz/index.html?act_id=e202406031448091',
 };
+const AUTH_COOKIE_NAMES = new Set([
+  'ltoken',
+  'ltoken_v2',
+  'cookie_token',
+  'cookie_token_v2',
+  'account_mid',
+  'account_mid_v2',
+  'ltmid',
+  'ltmid_v2',
+  'stoken',
+  'stoken_v2',
+]);
 
 function normalizeCookieDomain(domain) {
   return String(domain || '').replace(/^\./u, '').toLowerCase();
@@ -84,5 +96,11 @@ export async function hydrateAccountSession({
 
 export function hasHoYoLabCookies(storageState) {
   const cookies = Array.isArray(storageState?.cookies) ? storageState.cookies : [];
-  return cookies.some((cookie) => /(^|\.)hoyolab\.com$/iu.test(normalizeCookieDomain(cookie.domain)));
+  return cookies.some((cookie) => {
+    const domain = normalizeCookieDomain(cookie.domain);
+    const name = String(cookie?.name || '').trim().toLowerCase();
+    const value = String(cookie?.value || '').trim();
+    const supportedDomain = /(^|\.)hoyolab\.com$/iu.test(domain) || /(^|\.)hoyoverse\.com$/iu.test(domain);
+    return supportedDomain && AUTH_COOKIE_NAMES.has(name) && Boolean(value);
+  });
 }
