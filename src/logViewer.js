@@ -5,7 +5,22 @@ import {
   subscribeToLogs,
   subscribeToPromoLogs,
 } from './logger.js';
+import { ListSubscriberRows } from './database.js';
 import { files } from './config.js';
+
+const VIEWER_NOISE_PATTERNS = [
+  /Parser executed successfully via python3/iu,
+  /Starting code check\.\.\./iu,
+  /Code check finished/iu,
+  /Waiting \d+ms before/iu,
+];
+
+const viewerDayFormatter = new Intl.DateTimeFormat('ru-RU', {
+  day: 'numeric',
+  month: 'long',
+  year: 'numeric',
+  timeZone: 'Europe/Moscow',
+});
 
 function escapeHtml(value) {
   return String(value)
@@ -14,6 +29,131 @@ function escapeHtml(value) {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
+}
+
+function parseLogTimestamp(timestamp) {
+  const match = String(timestamp || '').match(/^(\d{2})\.(\d{2})\.(\d{4})\s+(\d{2}):(\d{2}):(\d{2})$/u);
+  if (!match) {
+    return null;
+  }
+
+  const [, dd, mm, yyyy, hh, mi, ss] = match;
+  const parsed = new Date(Number(yyyy), Number(mm) - 1, Number(dd), Number(hh), Number(mi), Number(ss));
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function getDayKey(date) {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
+    return '';
+  }
+
+  const dd = String(date.getDate()).padStart(2, '0');
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const yyyy = String(date.getFullYear());
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function formatDayLabel(date) {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
+    return 'Без даты';
+  }
+
+  return viewerDayFormatter.format(date);
+}
+
+function isNoiseEntry(entry) {
+  const message = String(entry?.message || '');
+  return VIEWER_NOISE_PATTERNS.some((pattern) => pattern.test(message));
+}
+
+function sortViewerEntries(entries) {
+  return [...entries].sort((left, right) => {
+    const leftDate = parseLogTimestamp(left.timestamp);
+    const rightDate = parseLogTimestamp(right.timestamp);
+    const leftTime = leftDate?.getTime() ?? 0;
+    const rightTime = rightDate?.getTime() ?? 0;
+    return rightTime - leftTime;
+  });
+}
+
+function normalizeViewerEntries(entries) {
+  return sortViewerEntries(entries.filter((entry) => !isNoiseEntry(entry)));
+}
+
+function buildSubscriberOptions(subscriberRows) {
+  const unique = new Map();
+
+  for (const row of subscriberRows) {
+    const userId = String(row.userId || '').trim();
+    if (!userId || unique.has(userId)) {
+      continue;
+    }
+
+    const username = String(row.username || '').trim();
+    unique.set(userId, {
+      value: `USER:${userId}`,
+      label: username ? `${username} (${userId})` : userId,
+      userId,
+      username,
+    });
+  }
+
+  return [
+    { value: 'ALL', label: 'Все логи', userId: '', username: '' },
+    { value: 'SUBSCRIBERS', label: 'Любой subscriber', userId: '', username: '' },
+    ...Array.from(unique.values()).sort((left, right) => left.label.localeCompare(right.label, 'ru')),
+  ];
+}
+
+async function loadSubscriberOptions() {
+  try {
+    const rows = await ListSubscriberRows();
+    return buildSubscriberOptions(rows);
+  } catch {
+    return buildSubscriberOptions([]);
+  }
+}
+
+function entryMatchesSubscriberOption(entry, option) {
+  if (!option || option.value === 'ALL') {
+    return true;
+  }
+
+  const haystack = [
+    entry.message || '',
+    entry.timestamp || '',
+    entry.channel || '',
+  ].join(' ').toLowerCase();
+
+  if (option.value === 'SUBSCRIBERS') {
+    return false;
+  }
+
+  const userId = String(option.userId || '').trim();
+  const username = String(option.username || '').trim().toLowerCase();
+  return (userId && haystack.includes(userId)) || (username && haystack.includes(username));
+}
+
+function renderEntriesMarkup(entries) {
+  if (entries.length === 0) {
+    return '<div class="empty">No logs for this filter yet.</div>';
+  }
+
+  let html = '';
+  let previousDayKey = '';
+
+  for (const entry of entries) {
+    const entryDate = parseLogTimestamp(entry.timestamp);
+    const dayKey = getDayKey(entryDate);
+    if (dayKey !== previousDayKey) {
+      previousDayKey = dayKey;
+      html += `<div class="day-group">${escapeHtml(formatDayLabel(entryDate))}</div>`;
+    }
+
+    html += renderServerEntry(entry);
+  }
+
+  return html;
 }
 
 function renderServerEntry(entry) {
@@ -38,15 +178,19 @@ function serializeForScript(value) {
 
 function buildViewerHtml(basePath, {
   initialEntries = [],
+  subscriberOptions = [],
   initialStatus = 'connecting',
   initialMessage = '',
 } = {}) {
   const recentApi = `${basePath}/api/recent`;
-  const streamUrlBase = `${basePath}/stream`;
   const initialLogHtml = initialEntries.length > 0
-    ? initialEntries.map(renderServerEntry).join('')
+    ? renderEntriesMarkup(initialEntries)
     : `<div class="empty">${escapeHtml(initialMessage || 'Loading logs...')}</div>`;
   const initialEntriesJson = serializeForScript(initialEntries);
+  const subscriberOptionsJson = serializeForScript(subscriberOptions);
+  const subscriberOptionsHtml = subscriberOptions
+    .map((option) => `<option value="${escapeHtml(option.value)}">${escapeHtml(option.label)}</option>`)
+    .join('');
 
   return `<!doctype html>
 <html lang="en">
@@ -129,25 +273,7 @@ function buildViewerHtml(basePath, {
       flex-wrap: wrap;
       align-items: center;
     }
-    .tabs {
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-    .tab {
-      background: #202735;
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 999px;
-      padding: 9px 14px;
-      font: inherit;
-      cursor: pointer;
-    }
-    .tab.active {
-      border-color: rgba(108,92,231,.75);
-      background: rgba(108,92,231,.16);
-    }
-    select, button {
+    select {
       background: #202735;
       color: var(--text);
       border: 1px solid var(--border);
@@ -155,22 +281,13 @@ function buildViewerHtml(basePath, {
       padding: 10px 12px;
       font: inherit;
     }
-    input[type="search"], input[type="datetime-local"] {
+    input[type="search"] {
       background: #202735;
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 12px;
       padding: 10px 12px;
       font: inherit;
-    }
-    button {
-      cursor: pointer;
-      transition: transform .12s ease, border-color .12s ease, background .12s ease;
-    }
-    button:hover {
-      transform: translateY(-1px);
-      border-color: rgba(108,92,231,.6);
-      background: #252d3d;
     }
     .log-panel {
       padding: 12px;
@@ -243,6 +360,19 @@ function buildViewerHtml(basePath, {
       color: var(--muted);
       padding: 16px;
     }
+    .day-group {
+      position: sticky;
+      top: 92px;
+      z-index: 5;
+      padding: 8px 12px;
+      border-radius: 999px;
+      background: rgba(108,92,231,.14);
+      border: 1px solid rgba(108,92,231,.25);
+      color: #d9dcff;
+      font: 700 13px/1.2 system-ui, sans-serif;
+      width: fit-content;
+      margin: 8px 0 4px;
+    }
     @media (max-width: 720px) {
       .wrap {
         width: min(100vw - 20px, 1200px);
@@ -254,7 +384,7 @@ function buildViewerHtml(basePath, {
       .controls {
         gap: 8px;
       }
-      select, button {
+      select {
         width: 100%;
       }
     }
@@ -270,35 +400,26 @@ function buildViewerHtml(basePath, {
           <span id="status-text">${escapeHtml(initialStatus)}</span>
         </div>
       </div>
-      <div class="tabs">
-        <button class="tab active" data-stream-tab="main">Main</button>
-        <button class="tab" data-stream-tab="promo">Promo</button>
-        <button class="tab" data-stream-tab="pm2">PM2</button>
-      </div>
       <div class="controls">
         <select id="level">
-          <option value="ALL">All levels</option>
+          <option value="ALL">Все уровни</option>
           <option value="INFO">INFO</option>
           <option value="WARN">WARN</option>
           <option value="ERROR">ERROR</option>
         </select>
-        <select id="request-filter">
-          <option value="ALL">All entries</option>
-          <option value="USER_ONLY">User requests</option>
-          <option value="SYSTEM_ONLY">System only</option>
+        <select id="subscriber-filter">
+          ${subscriberOptionsHtml}
         </select>
         <select id="stream-filter">
-          <option value="ALL">All streams</option>
+          <option value="ALL">Все потоки</option>
           <option value="main">Main</option>
-          <option value="promo">Promo Redeem</option>
+          <option value="promo">Promo</option>
           <option value="pm2">PM2</option>
         </select>
-        <input id="search-query" type="search" placeholder="Search words...">
-        <input id="date-from" type="datetime-local" title="From">
-        <input id="date-to" type="datetime-local" title="To">
-        <button id="to-top">Jump to top</button>
-        <button id="clear">Clear screen</button>
-        <button id="reload">Reload recent</button>
+        <select id="date-filter">
+          <option value="ALL">Все даты</option>
+        </select>
+        <input id="search-query" type="search" placeholder="Поиск по логам...">
       </div>
     </section>
     <section class="log-panel">
@@ -306,23 +427,21 @@ function buildViewerHtml(basePath, {
     </section>
   </div>
   <script id="initial-entries-data" type="application/json">${initialEntriesJson}</script>
+  <script id="subscriber-options-data" type="application/json">${subscriberOptionsJson}</script>
   <script>
     const logRoot = document.getElementById('log');
     const levelSelect = document.getElementById('level');
-    const requestFilterSelect = document.getElementById('request-filter');
+    const subscriberFilterSelect = document.getElementById('subscriber-filter');
     const streamFilterSelect = document.getElementById('stream-filter');
-    const tabButtons = Array.from(document.querySelectorAll('[data-stream-tab]'));
+    const dateFilterSelect = document.getElementById('date-filter');
     const searchQueryInput = document.getElementById('search-query');
-    const dateFromInput = document.getElementById('date-from');
-    const dateToInput = document.getElementById('date-to');
     const dot = document.getElementById('dot');
     const statusText = document.getElementById('status-text');
     const token = new URLSearchParams(location.search).get('token') || '';
     const headers = token ? { 'x-log-token': token } : {};
     let allEntries = [];
-    let source;
+    let subscriberOptions = [];
     let pm2PollTimer = null;
-    let streamConnectTimer = null;
 
     function escapeHtmlClient(value) {
       return String(value || '')
@@ -349,21 +468,8 @@ function buildViewerHtml(basePath, {
       }
     }
 
-    function closeStream() {
-      if (streamConnectTimer) {
-        clearTimeout(streamConnectTimer);
-        streamConnectTimer = null;
-      }
-
-      if (source) {
-        source.close();
-        source = null;
-      }
-    }
-
-    function startPolling(stream, status = 'polling logs') {
+    function startPolling(status = 'обновляю логи') {
       stopPolling();
-      closeStream();
       setStatus(status, false);
       pm2PollTimer = setInterval(() => {
         loadRecent({ silent: true }).catch((error) => {
@@ -374,22 +480,6 @@ function buildViewerHtml(basePath, {
 
     function showViewerMessage(message) {
       logRoot.innerHTML = '<div class="empty">' + escapeHtmlClient(message) + '</div>';
-    }
-
-    function syncTabs() {
-      const current = streamFilterSelect.value === 'ALL' ? 'main' : streamFilterSelect.value;
-      for (const button of tabButtons) {
-        button.classList.toggle('active', button.dataset.streamTab === current);
-      }
-    }
-
-    function parseViewerDate(value) {
-      if (!value) {
-        return null;
-      }
-
-      const parsed = new Date(value);
-      return Number.isNaN(parsed.getTime()) ? null : parsed;
     }
 
     function parseEntryDate(entry) {
@@ -403,24 +493,74 @@ function buildViewerHtml(basePath, {
       return Number.isNaN(parsed.getTime()) ? null : parsed;
     }
 
+    function getEntryDayKey(entry) {
+      const entryDate = parseEntryDate(entry);
+      if (!entryDate) {
+        return '';
+      }
+
+      const dd = String(entryDate.getDate()).padStart(2, '0');
+      const mm = String(entryDate.getMonth() + 1).padStart(2, '0');
+      const yyyy = String(entryDate.getFullYear());
+      return yyyy + '-' + mm + '-' + dd;
+    }
+
+    function getEntryDayLabel(entry) {
+      const entryDate = parseEntryDate(entry);
+      if (!entryDate) {
+        return 'Без даты';
+      }
+
+      return entryDate.toLocaleDateString('ru-RU', {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      });
+    }
+
+    function passesSubscriberFilter(entry) {
+      const selected = subscriberFilterSelect.value;
+      if (selected === 'ALL') {
+        return true;
+      }
+
+      const haystack = [
+        entry.timestamp || '',
+        entry.channel || '',
+        entry.message || '',
+      ].join(' ').toLowerCase();
+
+      if (selected === 'SUBSCRIBERS') {
+        return subscriberOptions
+          .filter((option) => option.value.startsWith('USER:'))
+          .some((option) => {
+            const userId = String(option.userId || '').trim();
+            const username = String(option.username || '').trim().toLowerCase();
+            return (userId && haystack.includes(userId)) || (username && haystack.includes(username));
+          });
+      }
+
+      const selectedOption = subscriberOptions.find((option) => option.value === selected);
+      if (!selectedOption) {
+        return true;
+      }
+
+      const userId = String(selectedOption.userId || '').trim();
+      const username = String(selectedOption.username || '').trim().toLowerCase();
+      return (userId && haystack.includes(userId)) || (username && haystack.includes(username));
+    }
+
     function passesFilters(entry) {
       const level = entry.level || 'INFO';
-      const requestFilter = requestFilterSelect.value;
       const streamFilter = streamFilterSelect.value;
       const query = String(searchQueryInput.value || '').trim().toLowerCase();
-      const dateFrom = parseViewerDate(dateFromInput.value);
-      const dateTo = parseViewerDate(dateToInput.value);
-      const entryDate = parseEntryDate(entry);
+      const dateFilter = dateFilterSelect.value;
 
       if (levelSelect.value !== 'ALL' && levelSelect.value !== level) {
         return false;
       }
 
-      if (requestFilter === 'USER_ONLY' && !isUserRequest(entry)) {
-        return false;
-      }
-
-      if (requestFilter === 'SYSTEM_ONLY' && isUserRequest(entry)) {
+      if (!passesSubscriberFilter(entry)) {
         return false;
       }
 
@@ -441,11 +581,7 @@ function buildViewerHtml(basePath, {
         }
       }
 
-      if (dateFrom && (!entryDate || entryDate < dateFrom)) {
-        return false;
-      }
-
-      if (dateTo && (!entryDate || entryDate > dateTo)) {
+      if (dateFilter !== 'ALL' && getEntryDayKey(entry) !== dateFilter) {
         return false;
       }
 
@@ -484,47 +620,72 @@ function buildViewerHtml(basePath, {
       if (Array.isArray(parsedInitialEntries) && parsedInitialEntries.length > 0) {
         allEntries = parsedInitialEntries;
       }
+
+      const subscriberOptionsNode = document.getElementById('subscriber-options-data');
+      const parsedSubscriberOptions = subscriberOptionsNode ? JSON.parse(subscriberOptionsNode.textContent || '[]') : [];
+      if (Array.isArray(parsedSubscriberOptions) && parsedSubscriberOptions.length > 0) {
+        subscriberOptions = parsedSubscriberOptions;
+      }
     } catch {}
+
+    function updateDateOptions() {
+      const currentValue = dateFilterSelect.value || 'ALL';
+      const options = new Map([['ALL', 'Все даты']]);
+
+      for (const entry of allEntries) {
+        const dayKey = getEntryDayKey(entry);
+        if (!dayKey || options.has(dayKey)) {
+          continue;
+        }
+
+        options.set(dayKey, getEntryDayLabel(entry));
+      }
+
+      dateFilterSelect.innerHTML = Array.from(options.entries())
+        .map(([value, label]) => '<option value="' + escapeHtmlClient(value) + '">' + escapeHtmlClient(label) + '</option>')
+        .join('');
+      dateFilterSelect.value = options.has(currentValue) ? currentValue : 'ALL';
+    }
 
     function paintEntries() {
       logRoot.innerHTML = '';
-      const nodes = allEntries
-        .filter(passesFilters)
-        .map(renderEntry)
-        .filter(Boolean);
+      const filteredEntries = allEntries.filter(passesFilters);
 
-      if (nodes.length === 0) {
+      if (filteredEntries.length === 0) {
         logRoot.innerHTML = '<div class="empty">No logs for this filter yet.</div>';
         return;
       }
 
-      for (const node of nodes) {
-        logRoot.appendChild(node);
+      let previousDayKey = '';
+      for (const entry of filteredEntries) {
+        const dayKey = getEntryDayKey(entry);
+        if (dayKey !== previousDayKey) {
+          previousDayKey = dayKey;
+          const dayNode = document.createElement('div');
+          dayNode.className = 'day-group';
+          dayNode.textContent = getEntryDayLabel(entry);
+          logRoot.appendChild(dayNode);
+        }
+
+        const node = renderEntry(entry);
+        if (node) {
+          logRoot.appendChild(node);
+        }
       }
     }
 
     function replaceEntries(entries) {
-      allEntries = [...entries].reverse();
-      paintEntries();
-    }
-
-    function prependEntry(entry) {
-      allEntries.unshift(entry);
-      if (allEntries.length > 500) {
-        allEntries = allEntries.slice(0, 500);
-      }
+      allEntries = [...entries];
+      updateDateOptions();
       paintEntries();
     }
 
     async function loadRecent({ silent = false } = {}) {
       if (!silent) {
-        setStatus('loading recent logs', false);
+        setStatus('загружаю логи', false);
       }
       const stream = streamFilterSelect.value === 'ALL' ? 'all' : streamFilterSelect.value;
-      const hasSearch = Boolean(String(searchQueryInput.value || '').trim() || dateFromInput.value || dateToInput.value);
-      const recentUrl = hasSearch
-        ? '${recentApi}?mode=all&stream=' + encodeURIComponent(stream)
-        : '${recentApi}?stream=' + encodeURIComponent(stream);
+      const recentUrl = '${recentApi}?stream=' + encodeURIComponent(stream);
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 4000);
       let response;
@@ -551,55 +712,9 @@ function buildViewerHtml(basePath, {
 
       const data = await response.json();
       replaceEntries(data.entries || []);
-    }
-
-    function connectStream() {
-      stopPolling();
-      closeStream();
-
-      const stream = streamFilterSelect.value === 'ALL' ? 'all' : streamFilterSelect.value;
-      if (stream === 'pm2') {
-        startPolling(stream, 'polling pm2 logs');
-        return null;
+      if (!silent) {
+        setStatus('логи обновлены', true);
       }
-
-      startPolling(stream, 'polling logs');
-
-      const streamUrl = token
-        ? '${streamUrlBase}?token=' + encodeURIComponent(token) + '&stream=' + encodeURIComponent(stream)
-        : '${streamUrlBase}?stream=' + encodeURIComponent(stream);
-      setStatus('starting live stream', false);
-      source = new EventSource(streamUrl);
-      streamConnectTimer = setTimeout(() => {
-        startPolling(stream, 'stream stalled, polling logs');
-      }, 4000);
-
-      source.onopen = () => {
-        if (streamConnectTimer) {
-          clearTimeout(streamConnectTimer);
-          streamConnectTimer = null;
-        }
-        stopPolling();
-        setStatus('live', true);
-      };
-      source.addEventListener('ready', () => {
-        if (streamConnectTimer) {
-          clearTimeout(streamConnectTimer);
-          streamConnectTimer = null;
-        }
-        stopPolling();
-        setStatus('live', true);
-      });
-      source.onerror = () => {
-        startPolling(stream, 'live stream unavailable, polling logs');
-      };
-      source.onmessage = (event) => {
-        try {
-          prependEntry(JSON.parse(event.data));
-        } catch {}
-      };
-
-      return source;
     }
 
     window.addEventListener('error', (event) => {
@@ -615,63 +730,20 @@ function buildViewerHtml(basePath, {
       showViewerMessage('Viewer error: ' + message);
     });
 
-    document.getElementById('clear').addEventListener('click', () => {
-      allEntries = [];
-      logRoot.innerHTML = '<div class="empty">Screen cleared. New logs will keep appearing at the top.</div>';
-    });
-
-    document.getElementById('reload').addEventListener('click', () => {
-      loadRecent().catch((error) => {
-        setStatus(error.message, false);
-      });
-    });
-
-    document.getElementById('to-top').addEventListener('click', () => {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    });
-
     levelSelect.addEventListener('change', paintEntries);
-    requestFilterSelect.addEventListener('change', paintEntries);
-    searchQueryInput.addEventListener('input', () => {
-      loadRecent().catch((error) => {
-        setStatus(error.message, false);
-      });
-    });
-    dateFromInput.addEventListener('change', () => {
-      loadRecent().catch((error) => {
-        setStatus(error.message, false);
-      });
-    });
-    dateToInput.addEventListener('change', () => {
-      loadRecent().catch((error) => {
-        setStatus(error.message, false);
-      });
-    });
+    subscriberFilterSelect.addEventListener('change', paintEntries);
     streamFilterSelect.addEventListener('change', () => {
-      syncTabs();
-      loadRecent()
-        .then(() => connectStream())
-        .catch((error) => {
-          setStatus(error.message, false);
-        });
-    });
-
-    for (const button of tabButtons) {
-      button.addEventListener('click', () => {
-        streamFilterSelect.value = button.dataset.streamTab;
-        syncTabs();
-        loadRecent()
-          .then(() => connectStream())
-          .catch((error) => {
-            setStatus(error.message, false);
-          });
+      loadRecent().catch((error) => {
+        setStatus(error.message, false);
+        showViewerMessage(error.message);
       });
-    }
+    });
+    dateFilterSelect.addEventListener('change', paintEntries);
+    searchQueryInput.addEventListener('input', paintEntries);
 
     loadRecent()
       .then(() => {
-        syncTabs();
-        return connectStream();
+        startPolling('автообновление логов');
       })
       .catch((error) => {
         setStatus(error.message, false);
@@ -702,6 +774,54 @@ function authorizeLogViewer(req, res, next) {
   res.status(401).send('Log viewer token is required.');
 }
 
+async function loadViewerEntries({
+  stream = 'all',
+  mode = 'recent',
+} = {}) {
+  const readEntries = mode === 'all'
+    ? ({ filePath }) => readAllLogs({ filePath })
+    : ({ filePath }) => readRecentLogs({
+      limit: logViewerConfig.recentLimit,
+      maxBytes: logViewerConfig.recentBytes,
+      filePath,
+    });
+
+  let entries;
+
+  if (stream === 'promo') {
+    entries = await readEntries({ filePath: files.promoRedeemLog });
+    entries = entries.map((entry) => ({ ...entry, channel: 'promo' }));
+  } else if (stream === 'pm2') {
+    const [outEntries, errorEntries] = await Promise.all([
+      readEntries({ filePath: files.pm2OutLog }),
+      readEntries({ filePath: files.pm2ErrorLog }),
+    ]);
+    entries = [
+      ...outEntries.map((entry) => ({ ...entry, channel: 'pm2-out' })),
+      ...errorEntries.map((entry) => ({ ...entry, channel: 'pm2-error', level: entry.level === 'INFO' ? 'ERROR' : entry.level })),
+    ];
+  } else if (stream === 'main') {
+    entries = await readEntries({ filePath: files.botLog });
+    entries = entries.map((entry) => ({ ...entry, channel: 'main' }));
+  } else {
+    const [mainEntries, promoEntries, outEntries, errorEntries] = await Promise.all([
+      readEntries({ filePath: files.botLog }),
+      readEntries({ filePath: files.promoRedeemLog }),
+      readEntries({ filePath: files.pm2OutLog }),
+      readEntries({ filePath: files.pm2ErrorLog }),
+    ]);
+
+    entries = [
+      ...mainEntries.map((entry) => ({ ...entry, channel: 'main' })),
+      ...promoEntries.map((entry) => ({ ...entry, channel: 'promo' })),
+      ...outEntries.map((entry) => ({ ...entry, channel: 'pm2-out' })),
+      ...errorEntries.map((entry) => ({ ...entry, channel: 'pm2-error', level: entry.level === 'INFO' ? 'ERROR' : entry.level })),
+    ];
+  }
+
+  return normalizeViewerEntries(entries);
+}
+
 export function registerLogViewerRoutes(app) {
   if (!logViewerConfig.enabled) {
     return;
@@ -713,20 +833,17 @@ export function registerLogViewerRoutes(app) {
 
   app.get(basePath, authorizeLogViewer, async (_req, res) => {
     try {
-      const entries = await readRecentLogs({
-        limit: logViewerConfig.recentLimit,
-        maxBytes: logViewerConfig.recentBytes,
-        filePath: files.botLog,
-      });
-      const initialEntries = entries
-        .map((entry) => ({ ...entry, channel: 'main' }))
-        .reverse();
+      const [initialEntries, subscriberOptions] = await Promise.all([
+        loadViewerEntries({ stream: 'all', mode: 'recent' }),
+        loadSubscriberOptions(),
+      ]);
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.setHeader('Pragma', 'no-cache');
       res.setHeader('Expires', '0');
       res.type('html').send(buildViewerHtml(basePath, {
         initialEntries,
-        initialStatus: initialEntries.length > 0 ? 'showing recent logs' : 'loading recent logs',
+        subscriberOptions,
+        initialStatus: initialEntries.length > 0 ? 'показаны свежие логи' : 'загружаю свежие логи',
         initialMessage: 'No logs yet.',
       }));
     } catch (error) {
@@ -735,6 +852,7 @@ export function registerLogViewerRoutes(app) {
       res.setHeader('Expires', '0');
       res.type('html').send(buildViewerHtml(basePath, {
         initialEntries: [],
+        subscriberOptions: await loadSubscriberOptions(),
         initialStatus: 'viewer preload failed',
         initialMessage: `Viewer preload failed: ${error.message}`,
       }));
@@ -743,60 +861,9 @@ export function registerLogViewerRoutes(app) {
 
   app.get(`${basePath}/api/recent`, authorizeLogViewer, async (_req, res, next) => {
     try {
-      const stream = String(_req.query.stream || 'main').toLowerCase();
+      const stream = String(_req.query.stream || 'all').toLowerCase();
       const mode = String(_req.query.mode || 'recent').toLowerCase();
-      const readEntries = mode === 'all'
-        ? ({ filePath }) => readAllLogs({ filePath })
-        : ({ filePath }) => readRecentLogs({
-          limit: logViewerConfig.recentLimit,
-          maxBytes: logViewerConfig.recentBytes,
-          filePath,
-        });
-      let entries;
-
-      if (stream === 'promo') {
-        entries = await readEntries({
-          filePath: files.promoRedeemLog,
-        });
-        entries = entries.map((entry) => ({ ...entry, channel: 'promo' }));
-      } else if (stream === 'pm2') {
-        const [outEntries, errorEntries] = await Promise.all([
-          readEntries({
-            filePath: files.pm2OutLog,
-          }),
-          readEntries({
-            filePath: files.pm2ErrorLog,
-          }),
-        ]);
-        entries = [
-          ...outEntries.map((entry) => ({ ...entry, channel: 'pm2-out' })),
-          ...errorEntries.map((entry) => ({ ...entry, channel: 'pm2-error', level: entry.level === 'INFO' ? 'ERROR' : entry.level })),
-        ].sort((left, right) => left.id.localeCompare(right.id));
-        if (mode !== 'all') {
-          entries = entries.slice(-logViewerConfig.recentLimit);
-        }
-      } else if (stream === 'all') {
-        const [mainEntries, promoEntries] = await Promise.all([
-          readEntries({
-            filePath: files.botLog,
-          }),
-          readEntries({
-            filePath: files.promoRedeemLog,
-          }),
-        ]);
-        entries = [
-          ...mainEntries.map((entry) => ({ ...entry, channel: 'main' })),
-          ...promoEntries.map((entry) => ({ ...entry, channel: 'promo' })),
-        ].sort((left, right) => left.id.localeCompare(right.id));
-        if (mode !== 'all') {
-          entries = entries.slice(-logViewerConfig.recentLimit);
-        }
-      } else {
-        entries = await readEntries({
-          filePath: files.botLog,
-        });
-        entries = entries.map((entry) => ({ ...entry, channel: 'main' }));
-      }
+      const entries = await loadViewerEntries({ stream, mode });
       res.json({ entries });
     } catch (error) {
       next(error);
