@@ -1,7 +1,7 @@
 import { getRedeemGame } from './constants.js';
 
 const HYDRATION_DELAY_MS = 1_500;
-const HOYOLAB_ROOT_URL = 'https://www.hoyolab.com/';
+export const HOYOLAB_ROOT_URL = 'https://www.hoyolab.com/';
 const HOYOLAB_ACT_ROOT_URL = 'https://act.hoyolab.com/';
 const CHECK_IN_PAGE_URLS = {
   genshin: 'https://act.hoyolab.com/ys/event/signin-sea-v3/index.html?act_id=e202102251931481',
