@@ -1789,7 +1789,10 @@ async function getRedeemerAccountRows() {
 
   const rows = response.data.values ?? [];
   return rows.map((row, index) => {
-    const isCurrentFormat = row.length >= 8 && !isEncryptedSessionCell(row[6]) && isEncryptedSessionCell(row[5]);
+    const isCurrentFormat = row.length >= 6
+      && isEncryptedSessionCell(row[5])
+      && !isEncryptedSessionCell(row[4])
+      && !isEncryptedSessionCell(row[3]);
     const isLegacyFormat = /^\d{15,20}-/u.test(row[0] || '') || row.length >= 9;
 
     if (isCurrentFormat) {
@@ -1857,7 +1860,10 @@ async function readLegacyRedeemerAccountSessions() {
   const rows = response.data.values ?? [];
   return rows
     .map((row) => {
-      const isCurrentFormat = row.length >= 8 && !isEncryptedSessionCell(row[6]) && isEncryptedSessionCell(row[5]);
+      const isCurrentFormat = row.length >= 6
+        && isEncryptedSessionCell(row[5])
+        && !isEncryptedSessionCell(row[4])
+        && !isEncryptedSessionCell(row[3]);
       if (isCurrentFormat) {
         return {
           accountId: row[0]?.trim() || '',
