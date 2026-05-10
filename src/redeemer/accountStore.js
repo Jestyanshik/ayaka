@@ -251,6 +251,10 @@ function mergeGames(left, right) {
   ]);
 }
 
+function hasLinkedOwner(account) {
+  return String(account?.ownerUserId || '').trim().length > 0;
+}
+
 function isSamePhysicalAccount(left, right) {
   const leftProfileId = String(left?.hoyoverseAccountId || '').trim();
   const rightProfileId = String(right?.hoyoverseAccountId || '').trim();
@@ -301,6 +305,10 @@ function findReplacementTarget(accounts, {
   hoyoverseAccountName,
   hoyoverseAccountId,
 }) {
+  if (!String(ownerUserId || '').trim()) {
+    return null;
+  }
+
   return accounts.find((account) => {
     if (account.id === accountId) {
       return false;
@@ -416,7 +424,9 @@ export async function upsertRedeemerAccount({
       }
 
       return !(
-        String(account?.ownerUserId || '').trim() === String(accountEntry.ownerUserId || '').trim()
+        hasLinkedOwner(account)
+        && hasLinkedOwner(accountEntry)
+        && String(account?.ownerUserId || '').trim() === String(accountEntry.ownerUserId || '').trim()
         && String(account?.server || '').trim().toLowerCase() === String(accountEntry.server || '').trim().toLowerCase()
         && isSamePhysicalAccount(account, accountEntry)
       );
