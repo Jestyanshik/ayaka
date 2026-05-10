@@ -244,6 +244,29 @@ function haveSameGames(left, right) {
     && leftGames.every((game, index) => game === rightGames[index]);
 }
 
+function mergeGames(left, right) {
+  return normalizeGames([
+    ...(Array.isArray(left) ? left : []),
+    ...(Array.isArray(right) ? right : []),
+  ]);
+}
+
+function isSamePhysicalAccount(left, right) {
+  const leftProfileId = String(left?.hoyoverseAccountId || '').trim();
+  const rightProfileId = String(right?.hoyoverseAccountId || '').trim();
+  if (leftProfileId && rightProfileId) {
+    return leftProfileId === rightProfileId;
+  }
+
+  const leftName = String(left?.hoyoverseAccountName || '').trim().toLowerCase();
+  const rightName = String(right?.hoyoverseAccountName || '').trim().toLowerCase();
+  if (leftName && rightName) {
+    return leftName === rightName;
+  }
+
+  return false;
+}
+
 function isSameLogicalAccount(left, right) {
   const sameOwner = String(left?.ownerUserId || '').trim() === String(right?.ownerUserId || '').trim();
   if (!sameOwner) {
@@ -259,18 +282,14 @@ function isSameLogicalAccount(left, right) {
     return false;
   }
 
+  if (isSamePhysicalAccount(left, right)) {
+    return true;
+  }
+
   const leftProfileId = String(left?.hoyoverseAccountId || '').trim();
   const rightProfileId = String(right?.hoyoverseAccountId || '').trim();
-  if (leftProfileId && rightProfileId) {
-    return leftProfileId === rightProfileId;
-  }
-
   const leftName = String(left?.hoyoverseAccountName || '').trim().toLowerCase();
   const rightName = String(right?.hoyoverseAccountName || '').trim().toLowerCase();
-  if (leftName && rightName) {
-    return leftName === rightName;
-  }
-
   return !leftProfileId && !rightProfileId && !leftName && !rightName;
 }
 
@@ -287,7 +306,17 @@ function findReplacementTarget(accounts, {
       return false;
     }
 
-    return isSameLogicalAccount(account, {
+    const sameOwner = String(account?.ownerUserId || '').trim() === String(ownerUserId || '').trim();
+    if (!sameOwner) {
+      return false;
+    }
+
+    const sameServer = String(account?.server || '').trim().toLowerCase() === String(server || '').trim().toLowerCase();
+    if (!sameServer) {
+      return false;
+    }
+
+    return isSamePhysicalAccount(account, {
       ownerUserId,
       server,
       games,
@@ -344,7 +373,7 @@ export async function upsertRedeemerAccount({
     ownerUserId: ownerUserId || existing?.ownerUserId || '',
     ownerUserTag: ownerUserTag || existing?.ownerUserTag || '',
     label: resolvedLabel,
-    games: Array.isArray(games) && games.length > 0 ? [...new Set(games)] : (existing?.games || []),
+    games: Array.isArray(games) && games.length > 0 ? mergeGames(existing?.games, games) : (existing?.games || []),
     server: server || existing?.server || '',
     hoyoverseAccountName,
     hoyoverseAccountId,
@@ -368,8 +397,15 @@ export async function upsertRedeemerAccount({
     accountEntry.id = effectiveAccountId;
     const fallbackExisting = fallback.accounts.find((account) => account.id === effectiveAccountId);
 
+    if (replacementTarget) {
+      accountEntry.games = mergeGames(replacementTarget.games, accountEntry.games);
+    }
+
     if (fallbackExisting) {
-      Object.assign(fallbackExisting, accountEntry);
+      Object.assign(fallbackExisting, {
+        ...accountEntry,
+        games: mergeGames(fallbackExisting.games, accountEntry.games),
+      });
     } else {
       fallback.accounts.push(accountEntry);
     }
@@ -379,7 +415,11 @@ export async function upsertRedeemerAccount({
         return items.findIndex((item) => item.id === effectiveAccountId) === index;
       }
 
-      return !isSameLogicalAccount(account, accountEntry);
+      return !(
+        String(account?.ownerUserId || '').trim() === String(accountEntry.ownerUserId || '').trim()
+        && String(account?.server || '').trim().toLowerCase() === String(accountEntry.server || '').trim().toLowerCase()
+        && isSamePhysicalAccount(account, accountEntry)
+      );
     });
 
     await writeFallbackAccountsFile(fallback);
