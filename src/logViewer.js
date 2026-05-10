@@ -984,6 +984,10 @@ function getEntryChannel(entry, fallback) {
   };
 }
 
+function getServerEntryDayKey(entry) {
+  return getDayKey(parseLogTimestamp(entry?.timestamp || ''));
+}
+
 async function loadPm2ViewerEntries({
   mode = 'recent',
   date = '',
@@ -1007,7 +1011,7 @@ async function loadPm2ViewerEntries({
   ];
 
   if (isViewerDayKey(date)) {
-    entries = entries.filter((entry) => getEntryDayKey(entry) === date);
+    entries = entries.filter((entry) => getServerEntryDayKey(entry) === date);
   }
 
   return entries;
@@ -1031,7 +1035,7 @@ async function loadViewerDateOptions(stream = 'all') {
   if (stream === 'pm2' || stream === 'all') {
     const pm2Entries = await loadPm2ViewerEntries({ mode: 'all' }).catch(() => []);
     for (const entry of pm2Entries) {
-      const dayKey = getEntryDayKey(entry);
+      const dayKey = getServerEntryDayKey(entry);
       if (dayKey) {
         uniqueDays.add(dayKey);
       }
