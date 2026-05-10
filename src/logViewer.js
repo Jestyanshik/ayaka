@@ -1,5 +1,8 @@
 import { logViewerConfig, webConfig } from './config.js';
 import {
+  getCurrentLogDayKey,
+  listLogDates,
+  readChannelLogs,
   readAllLogs,
   readRecentLogs,
   subscribeToLogs,
@@ -105,6 +108,25 @@ function buildSubscriberOptions(subscriberRows) {
   ];
 }
 
+function buildDateOptions(dayKeys) {
+  const normalized = [...new Set(
+    (Array.isArray(dayKeys) ? dayKeys : [])
+      .map((dayKey) => String(dayKey || '').trim())
+      .filter(Boolean),
+  )].sort((left, right) => right.localeCompare(left));
+
+  return [
+    { value: 'ALL', label: 'Все даты' },
+    ...normalized.map((dayKey) => {
+      const parsed = new Date(`${dayKey}T00:00:00+03:00`);
+      return {
+        value: dayKey,
+        label: formatDayLabel(parsed),
+      };
+    }),
+  ];
+}
+
 async function loadSubscriberOptions() {
   try {
     const rows = await ListSubscriberRows();
@@ -179,18 +201,26 @@ function serializeForScript(value) {
 function buildViewerHtml(basePath, {
   initialEntries = [],
   subscriberOptions = [],
+  dateOptions = [],
+  currentDayKey = '',
+  initialDate = 'ALL',
   initialStatus = 'connecting',
   initialMessage = '',
 } = {}) {
   const recentApi = `${basePath}/api/recent`;
+  const datesApi = `${basePath}/api/dates`;
   const streamApi = `${basePath}/stream`;
   const initialLogHtml = initialEntries.length > 0
     ? renderEntriesMarkup(initialEntries)
     : `<div class="empty">${escapeHtml(initialMessage || 'Loading logs...')}</div>`;
   const initialEntriesJson = serializeForScript(initialEntries);
   const subscriberOptionsJson = serializeForScript(subscriberOptions);
+  const dateOptionsJson = serializeForScript(dateOptions);
   const subscriberOptionsHtml = subscriberOptions
     .map((option) => `<option value="${escapeHtml(option.value)}" data-user-id="${escapeHtml(option.userId || '')}" data-username="${escapeHtml(option.username || '')}">${escapeHtml(option.label)}</option>`)
+    .join('');
+  const dateOptionsHtml = dateOptions
+    .map((option) => `<option value="${escapeHtml(option.value)}"${option.value === initialDate ? ' selected' : ''}>${escapeHtml(option.label)}</option>`)
     .join('');
 
   return `<!doctype html>
@@ -429,6 +459,7 @@ function buildViewerHtml(basePath, {
   </div>
   <script id="initial-entries-data" type="application/json">${initialEntriesJson}</script>
   <script id="subscriber-options-data" type="application/json">${subscriberOptionsJson}</script>
+  <script id="date-options-data" type="application/json">${dateOptionsJson}</script>
   <script>
     const logRoot = document.getElementById('log');
     const levelSelect = document.getElementById('level');
@@ -438,12 +469,15 @@ function buildViewerHtml(basePath, {
     const searchQueryInput = document.getElementById('search-query');
     const dot = document.getElementById('dot');
     const statusText = document.getElementById('status-text');
+    const currentDayKey = ${serializeForScript(currentDayKey)};
     const token = new URLSearchParams(location.search).get('token') || '';
     const headers = token ? { 'x-log-token': token } : {};
     let allEntries = [];
     let subscriberOptions = [];
+    let dateOptions = [];
     let pm2PollTimer = null;
     let liveStream = null;
+    let loadedMode = 'recent';
 
     function escapeHtmlClient(value) {
       return String(value || '')
@@ -482,7 +516,7 @@ function buildViewerHtml(basePath, {
       stopPolling();
       setStatus(status, false);
       pm2PollTimer = setInterval(() => {
-        loadRecent({ silent: true }).catch((error) => {
+        loadEntries({ silent: true, mode: loadedMode }).catch((error) => {
           setStatus(error.message, false);
         });
       }, 5000);
@@ -526,6 +560,65 @@ function buildViewerHtml(basePath, {
         month: 'long',
         year: 'numeric',
       });
+    }
+
+    function matchesStreamFilter(entry, streamFilter) {
+      const channel = String(entry.channel || 'main');
+      if (streamFilter === 'ALL') {
+        return true;
+      }
+
+      if (streamFilter === 'pm2') {
+        return channel === 'pm2-out' || channel === 'pm2-error';
+      }
+
+      return channel === streamFilter;
+    }
+
+    function renderDateOptions(options, selectedValue) {
+      const fallbackOptions = Array.isArray(options) && options.length > 0
+        ? options
+        : [{ value: 'ALL', label: 'All dates' }];
+      dateFilterSelect.innerHTML = fallbackOptions
+        .map((option) => (
+          '<option value="' + escapeHtmlClient(option.value) + '"'
+          + (option.value === selectedValue ? ' selected' : '')
+          + '>' + escapeHtmlClient(option.label) + '</option>'
+        ))
+        .join('');
+    }
+
+    function getSelectedDateValue() {
+      return String(dateFilterSelect.value || 'ALL');
+    }
+
+    function shouldUseLiveStream() {
+      const selectedDate = getSelectedDateValue();
+      return selectedDate === 'ALL' || selectedDate === currentDayKey;
+    }
+
+    async function refreshDateOptions(stream, preserveValue = true) {
+      const currentValue = preserveValue ? getSelectedDateValue() : 'ALL';
+      const query = new URLSearchParams({ stream });
+      if (token) {
+        query.set('token', token);
+      }
+
+      const response = await fetch('${datesApi}?' + query.toString(), {
+        headers,
+        cache: 'no-store',
+      });
+      if (!response.ok) {
+        throw new Error('Failed to load available log dates: ' + response.status);
+      }
+
+      const data = await response.json();
+      dateOptions = Array.isArray(data.options) ? data.options : [];
+      const nextValue = dateOptions.some((option) => option.value === currentValue)
+        ? currentValue
+        : (dateOptions[0]?.value || 'ALL');
+      renderDateOptions(dateOptions, nextValue);
+      return nextValue;
     }
 
     function getSelectedSubscriberMeta() {
@@ -594,7 +687,7 @@ function buildViewerHtml(basePath, {
         return false;
       }
 
-      if (streamFilter !== 'ALL' && (entry.channel || 'main') !== streamFilter) {
+      if (!matchesStreamFilter(entry, streamFilter)) {
         return false;
       }
 
@@ -656,7 +749,15 @@ function buildViewerHtml(basePath, {
       if (Array.isArray(parsedSubscriberOptions) && parsedSubscriberOptions.length > 0) {
         subscriberOptions = parsedSubscriberOptions;
       }
+
+      const dateOptionsNode = document.getElementById('date-options-data');
+      const parsedDateOptions = dateOptionsNode ? JSON.parse(dateOptionsNode.textContent || '[]') : [];
+      if (Array.isArray(parsedDateOptions) && parsedDateOptions.length > 0) {
+        dateOptions = parsedDateOptions;
+      }
     } catch {}
+
+    renderDateOptions(dateOptions, ${serializeForScript(initialDate)});
 
     function updateDateOptions() {
       const currentValue = dateFilterSelect.value || 'ALL';
@@ -704,9 +805,9 @@ function buildViewerHtml(basePath, {
       }
     }
 
-    function replaceEntries(entries) {
+    function replaceEntries(entries, mode = 'recent') {
       allEntries = [...entries];
-      updateDateOptions();
+      loadedMode = mode;
       paintEntries();
     }
 
@@ -721,18 +822,21 @@ function buildViewerHtml(basePath, {
       }
 
       allEntries = [entry, ...allEntries];
-      updateDateOptions();
       paintEntries();
     }
 
-    async function loadRecent({ silent = false } = {}) {
+    async function loadEntries({ silent = false, mode = 'all' } = {}) {
       if (!silent) {
         setStatus('загружаю логи', false);
       }
       const stream = streamFilterSelect.value === 'ALL' ? 'all' : streamFilterSelect.value;
-      const recentUrl = '${recentApi}?stream=' + encodeURIComponent(stream);
+      const selectedDate = getSelectedDateValue();
+      const recentUrl = '${recentApi}?stream='
+        + encodeURIComponent(stream)
+        + '&mode=' + encodeURIComponent(mode)
+        + '&date=' + encodeURIComponent(selectedDate);
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 4000);
+      const timeout = setTimeout(() => controller.abort(), mode === 'all' ? 30000 : 4000);
       let response;
 
       try {
@@ -756,7 +860,7 @@ function buildViewerHtml(basePath, {
       }
 
       const data = await response.json();
-      replaceEntries(data.entries || []);
+      replaceEntries(data.entries || [], mode);
       if (!silent) {
         setStatus('логи обновлены', true);
       }
@@ -816,18 +920,48 @@ function buildViewerHtml(basePath, {
     levelSelect.addEventListener('change', paintEntries);
     subscriberFilterSelect.addEventListener('change', paintEntries);
     streamFilterSelect.addEventListener('change', () => {
-      loadRecent().catch((error) => {
-        setStatus(error.message, false);
-        showViewerMessage(error.message);
-      });
-      startLiveStream();
+      const stream = streamFilterSelect.value === 'ALL' ? 'all' : streamFilterSelect.value;
+      refreshDateOptions(stream)
+        .then(() => loadEntries({ mode: 'all' }))
+        .then(() => {
+          if (shouldUseLiveStream()) {
+            startLiveStream();
+          } else {
+            closeLiveStream();
+            stopPolling();
+            setStatus('archive log day loaded', false);
+          }
+          return;
+        })
+        .catch((error) => {
+          setStatus(error.message, false);
+          showViewerMessage(error.message);
+        });
     });
-    dateFilterSelect.addEventListener('change', paintEntries);
+    dateFilterSelect.addEventListener('change', () => {
+      loadEntries({ mode: 'all' })
+        .then(() => {
+          if (shouldUseLiveStream()) {
+            startLiveStream();
+          } else {
+            closeLiveStream();
+            stopPolling();
+            setStatus('archive log day loaded', false);
+          }
+          return;
+        })
+        .catch((error) => {
+          setStatus(error.message, false);
+          showViewerMessage(error.message);
+        });
+    });
     searchQueryInput.addEventListener('input', paintEntries);
 
-    loadRecent()
+    loadEntries({ mode: 'all' })
       .then(() => {
-        startLiveStream();
+        if (shouldUseLiveStream()) {
+          startLiveStream();
+        }
         return;
       })
       .catch((error) => {
@@ -837,6 +971,74 @@ function buildViewerHtml(basePath, {
   </script>
 </body>
 </html>`;
+}
+
+function isViewerDayKey(value) {
+  return /^\d{4}-\d{2}-\d{2}$/u.test(String(value || '').trim());
+}
+
+function getEntryChannel(entry, fallback) {
+  return {
+    ...entry,
+    channel: fallback,
+  };
+}
+
+async function loadPm2ViewerEntries({
+  mode = 'recent',
+  date = '',
+} = {}) {
+  const readEntries = mode === 'all'
+    ? ({ filePath }) => readAllLogs({ filePath })
+    : ({ filePath }) => readRecentLogs({
+      limit: logViewerConfig.recentLimit,
+      maxBytes: logViewerConfig.recentBytes,
+      filePath,
+    });
+
+  const [outEntries, errorEntries] = await Promise.all([
+    readEntries({ filePath: files.pm2OutLog }),
+    readEntries({ filePath: files.pm2ErrorLog }),
+  ]);
+
+  let entries = [
+    ...outEntries.map((entry) => ({ ...entry, channel: 'pm2-out' })),
+    ...errorEntries.map((entry) => ({ ...entry, channel: 'pm2-error', level: entry.level === 'INFO' ? 'ERROR' : entry.level })),
+  ];
+
+  if (isViewerDayKey(date)) {
+    entries = entries.filter((entry) => getEntryDayKey(entry) === date);
+  }
+
+  return entries;
+}
+
+async function loadViewerDateOptions(stream = 'all') {
+  const uniqueDays = new Set([getCurrentLogDayKey()]);
+
+  if (stream === 'main' || stream === 'all') {
+    for (const dayKey of await listLogDates('main')) {
+      uniqueDays.add(dayKey);
+    }
+  }
+
+  if (stream === 'promo' || stream === 'all') {
+    for (const dayKey of await listLogDates('promo')) {
+      uniqueDays.add(dayKey);
+    }
+  }
+
+  if (stream === 'pm2' || stream === 'all') {
+    const pm2Entries = await loadPm2ViewerEntries({ mode: 'all' }).catch(() => []);
+    for (const entry of pm2Entries) {
+      const dayKey = getEntryDayKey(entry);
+      if (dayKey) {
+        uniqueDays.add(dayKey);
+      }
+    }
+  }
+
+  return buildDateOptions([...uniqueDays]);
 }
 
 function authorizeLogViewer(req, res, next) {
@@ -862,45 +1064,53 @@ function authorizeLogViewer(req, res, next) {
 async function loadViewerEntries({
   stream = 'all',
   mode = 'recent',
+  date = '',
 } = {}) {
-  const readEntries = mode === 'all'
-    ? ({ filePath }) => readAllLogs({ filePath })
-    : ({ filePath }) => readRecentLogs({
-      limit: logViewerConfig.recentLimit,
-      maxBytes: logViewerConfig.recentBytes,
-      filePath,
-    });
-
   let entries;
 
   if (stream === 'promo') {
-    entries = await readEntries({ filePath: files.promoRedeemLog });
-    entries = entries.map((entry) => ({ ...entry, channel: 'promo' }));
+    entries = await readChannelLogs({
+      channel: 'promo',
+      mode,
+      date,
+      limit: logViewerConfig.recentLimit,
+      maxBytes: logViewerConfig.recentBytes,
+    });
+    entries = entries.map((entry) => getEntryChannel(entry, 'promo'));
   } else if (stream === 'pm2') {
-    const [outEntries, errorEntries] = await Promise.all([
-      readEntries({ filePath: files.pm2OutLog }),
-      readEntries({ filePath: files.pm2ErrorLog }),
-    ]);
-    entries = [
-      ...outEntries.map((entry) => ({ ...entry, channel: 'pm2-out' })),
-      ...errorEntries.map((entry) => ({ ...entry, channel: 'pm2-error', level: entry.level === 'INFO' ? 'ERROR' : entry.level })),
-    ];
+    entries = await loadPm2ViewerEntries({ mode, date });
   } else if (stream === 'main') {
-    entries = await readEntries({ filePath: files.botLog });
-    entries = entries.map((entry) => ({ ...entry, channel: 'main' }));
+    entries = await readChannelLogs({
+      channel: 'main',
+      mode,
+      date,
+      limit: logViewerConfig.recentLimit,
+      maxBytes: logViewerConfig.recentBytes,
+    });
+    entries = entries.map((entry) => getEntryChannel(entry, 'main'));
   } else {
-    const [mainEntries, promoEntries, outEntries, errorEntries] = await Promise.all([
-      readEntries({ filePath: files.botLog }),
-      readEntries({ filePath: files.promoRedeemLog }),
-      readEntries({ filePath: files.pm2OutLog }),
-      readEntries({ filePath: files.pm2ErrorLog }),
+    const [mainEntries, promoEntries, pm2Entries] = await Promise.all([
+      readChannelLogs({
+        channel: 'main',
+        mode,
+        date,
+        limit: logViewerConfig.recentLimit,
+        maxBytes: logViewerConfig.recentBytes,
+      }),
+      readChannelLogs({
+        channel: 'promo',
+        mode,
+        date,
+        limit: logViewerConfig.recentLimit,
+        maxBytes: logViewerConfig.recentBytes,
+      }),
+      loadPm2ViewerEntries({ mode, date }),
     ]);
 
     entries = [
-      ...mainEntries.map((entry) => ({ ...entry, channel: 'main' })),
-      ...promoEntries.map((entry) => ({ ...entry, channel: 'promo' })),
-      ...outEntries.map((entry) => ({ ...entry, channel: 'pm2-out' })),
-      ...errorEntries.map((entry) => ({ ...entry, channel: 'pm2-error', level: entry.level === 'INFO' ? 'ERROR' : entry.level })),
+      ...mainEntries.map((entry) => getEntryChannel(entry, 'main')),
+      ...promoEntries.map((entry) => getEntryChannel(entry, 'promo')),
+      ...pm2Entries,
     ];
   }
 
@@ -918,9 +1128,11 @@ export function registerLogViewerRoutes(app) {
 
   app.get(basePath, authorizeLogViewer, async (_req, res) => {
     try {
-      const [initialEntries, subscriberOptions] = await Promise.all([
-        loadViewerEntries({ stream: 'all', mode: 'recent' }),
+      const currentDayKey = getCurrentLogDayKey();
+      const [initialEntries, subscriberOptions, dateOptions] = await Promise.all([
+        loadViewerEntries({ stream: 'all', mode: 'all', date: currentDayKey }),
         loadSubscriberOptions(),
+        loadViewerDateOptions('all'),
       ]);
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.setHeader('Pragma', 'no-cache');
@@ -928,6 +1140,9 @@ export function registerLogViewerRoutes(app) {
       res.type('html').send(buildViewerHtml(basePath, {
         initialEntries,
         subscriberOptions,
+        dateOptions,
+        currentDayKey,
+        initialDate: currentDayKey,
         initialStatus: initialEntries.length > 0 ? 'показаны свежие логи' : 'загружаю свежие логи',
         initialMessage: 'No logs yet.',
       }));
@@ -938,9 +1153,25 @@ export function registerLogViewerRoutes(app) {
       res.type('html').send(buildViewerHtml(basePath, {
         initialEntries: [],
         subscriberOptions: await loadSubscriberOptions(),
+        dateOptions: await loadViewerDateOptions('all').catch(() => buildDateOptions([getCurrentLogDayKey()])),
+        currentDayKey: getCurrentLogDayKey(),
+        initialDate: getCurrentLogDayKey(),
         initialStatus: 'viewer preload failed',
         initialMessage: `Viewer preload failed: ${error.message}`,
       }));
+    }
+  });
+
+  app.get(`${basePath}/api/dates`, authorizeLogViewer, async (_req, res, next) => {
+    try {
+      const stream = String(_req.query.stream || 'all').toLowerCase();
+      const options = await loadViewerDateOptions(stream);
+      res.json({
+        currentDayKey: getCurrentLogDayKey(),
+        options,
+      });
+    } catch (error) {
+      next(error);
     }
   });
 
@@ -948,7 +1179,8 @@ export function registerLogViewerRoutes(app) {
     try {
       const stream = String(_req.query.stream || 'all').toLowerCase();
       const mode = String(_req.query.mode || 'recent').toLowerCase();
-      const entries = await loadViewerEntries({ stream, mode });
+      const date = String(_req.query.date || '').trim();
+      const entries = await loadViewerEntries({ stream, mode, date });
       res.json({ entries });
     } catch (error) {
       next(error);

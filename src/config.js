@@ -41,6 +41,7 @@ const parsePositiveIntEnv = (value, fallback) => {
 };
 
 export const files = {
+  logsRootDir: resolveFromRoot('storage', 'logs'),
   botLog: resolveEnvPath(process.env.BOT_LOG_FILE, resolveFromRoot('bot.log')),
   promoRedeemLog: resolveEnvPath(process.env.PROMO_REDEEM_LOG_FILE, resolveFromRoot('storage', 'logs', 'promo-redeem.log')),
   pm2OutLog: resolveEnvPath(process.env.PM2_OUT_LOG_FILE, path.join(os.homedir(), '.pm2', 'logs', 'ayaka-out.log')),
