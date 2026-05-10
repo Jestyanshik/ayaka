@@ -448,7 +448,7 @@ function buildViewerHtml(basePath, {
           <option value="pm2">PM2</option>
         </select>
         <select id="date-filter">
-          <option value="ALL">Все даты</option>
+          ${dateOptionsHtml}
         </select>
         <input id="search-query" type="search" placeholder="Поиск по логам...">
       </div>
@@ -917,8 +917,12 @@ function buildViewerHtml(basePath, {
       showViewerMessage('Viewer error: ' + message);
     });
 
-    levelSelect.addEventListener('change', paintEntries);
-    subscriberFilterSelect.addEventListener('change', paintEntries);
+    levelSelect.addEventListener('change', () => {
+      paintEntries();
+    });
+    subscriberFilterSelect.addEventListener('change', () => {
+      paintEntries();
+    });
     streamFilterSelect.addEventListener('change', () => {
       const stream = streamFilterSelect.value === 'ALL' ? 'all' : streamFilterSelect.value;
       refreshDateOptions(stream)
@@ -955,9 +959,12 @@ function buildViewerHtml(basePath, {
           showViewerMessage(error.message);
         });
     });
-    searchQueryInput.addEventListener('input', paintEntries);
+    searchQueryInput.addEventListener('input', () => {
+      paintEntries();
+    });
 
-    loadEntries({ mode: 'all' })
+    refreshDateOptions('all')
+      .then(() => loadEntries({ mode: 'all' }))
       .then(() => {
         if (shouldUseLiveStream()) {
           startLiveStream();
