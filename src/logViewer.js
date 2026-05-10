@@ -1006,13 +1006,14 @@ function buildViewerHtml(basePath, {
       showViewerMessage('Viewer error: ' + message);
     });
 
+    startControlSync();
+
     refreshDateOptions('all')
       .then(() => loadEntries({ mode: 'all' }))
       .then(() => {
         if (shouldUseLiveStream()) {
           startLiveStream();
         }
-        startControlSync();
         return;
       })
       .catch((error) => {
