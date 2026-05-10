@@ -478,6 +478,9 @@ function buildViewerHtml(basePath, {
     let pm2PollTimer = null;
     let liveStream = null;
     let loadedMode = 'recent';
+    let lastControlState = null;
+    let controlSyncBusy = false;
+    let pendingControlState = null;
 
     function escapeHtmlClient(value) {
       return String(value || '')
@@ -590,6 +593,16 @@ function buildViewerHtml(basePath, {
 
     function getSelectedDateValue() {
       return String(dateFilterSelect.value || 'ALL');
+    }
+
+    function readControlState() {
+      return {
+        level: String(levelSelect.value || 'ALL'),
+        subscriber: String(subscriberFilterSelect.value || 'ALL'),
+        stream: String(streamFilterSelect.value || 'ALL'),
+        date: getSelectedDateValue(),
+        query: String(searchQueryInput.value || ''),
+      };
     }
 
     function shouldUseLiveStream() {
@@ -904,6 +917,82 @@ function buildViewerHtml(basePath, {
       };
     }
 
+    async function applyControlState(nextState, previousState = null) {
+      const previous = previousState || lastControlState;
+      const streamChanged = !previous || nextState.stream !== previous.stream;
+      const dateChanged = !previous || nextState.date !== previous.date;
+      const visualChanged = !previous
+        || nextState.level !== previous.level
+        || nextState.subscriber !== previous.subscriber
+        || nextState.query !== previous.query;
+
+      if (streamChanged) {
+        await refreshDateOptions(nextState.stream === 'ALL' ? 'all' : nextState.stream);
+        await loadEntries({ mode: 'all' });
+        if (shouldUseLiveStream()) {
+          startLiveStream();
+        } else {
+          closeLiveStream();
+          stopPolling();
+          setStatus('archive log day loaded', false);
+        }
+        paintEntries();
+        return;
+      }
+
+      if (dateChanged) {
+        await loadEntries({ mode: 'all' });
+        if (shouldUseLiveStream()) {
+          startLiveStream();
+        } else {
+          closeLiveStream();
+          stopPolling();
+          setStatus('archive log day loaded', false);
+        }
+        paintEntries();
+        return;
+      }
+
+      if (visualChanged) {
+        paintEntries();
+      }
+    }
+
+    function startControlSync() {
+      lastControlState = readControlState();
+      setInterval(() => {
+        const nextState = readControlState();
+        if (JSON.stringify(nextState) === JSON.stringify(lastControlState)) {
+          return;
+        }
+
+        const previousState = lastControlState;
+        lastControlState = nextState;
+        pendingControlState = { nextState, previousState };
+        if (controlSyncBusy) {
+          return;
+        }
+
+        controlSyncBusy = true;
+        const run = async () => {
+          while (pendingControlState) {
+            const current = pendingControlState;
+            pendingControlState = null;
+            await applyControlState(current.nextState, current.previousState);
+          }
+        };
+
+        run()
+          .catch((error) => {
+            setStatus(error.message, false);
+            showViewerMessage(error.message);
+          })
+          .finally(() => {
+            controlSyncBusy = false;
+          });
+      }, 250);
+    }
+
     window.addEventListener('error', (event) => {
       const message = event?.error?.message || event?.message || 'Unknown viewer error';
       setStatus('viewer error', false);
@@ -917,58 +1006,13 @@ function buildViewerHtml(basePath, {
       showViewerMessage('Viewer error: ' + message);
     });
 
-    levelSelect.addEventListener('change', () => {
-      paintEntries();
-    });
-    subscriberFilterSelect.addEventListener('change', () => {
-      paintEntries();
-    });
-    streamFilterSelect.addEventListener('change', () => {
-      const stream = streamFilterSelect.value === 'ALL' ? 'all' : streamFilterSelect.value;
-      refreshDateOptions(stream)
-        .then(() => loadEntries({ mode: 'all' }))
-        .then(() => {
-          if (shouldUseLiveStream()) {
-            startLiveStream();
-          } else {
-            closeLiveStream();
-            stopPolling();
-            setStatus('archive log day loaded', false);
-          }
-          return;
-        })
-        .catch((error) => {
-          setStatus(error.message, false);
-          showViewerMessage(error.message);
-        });
-    });
-    dateFilterSelect.addEventListener('change', () => {
-      loadEntries({ mode: 'all' })
-        .then(() => {
-          if (shouldUseLiveStream()) {
-            startLiveStream();
-          } else {
-            closeLiveStream();
-            stopPolling();
-            setStatus('archive log day loaded', false);
-          }
-          return;
-        })
-        .catch((error) => {
-          setStatus(error.message, false);
-          showViewerMessage(error.message);
-        });
-    });
-    searchQueryInput.addEventListener('input', () => {
-      paintEntries();
-    });
-
     refreshDateOptions('all')
       .then(() => loadEntries({ mode: 'all' }))
       .then(() => {
         if (shouldUseLiveStream()) {
           startLiveStream();
         }
+        startControlSync();
         return;
       })
       .catch((error) => {
