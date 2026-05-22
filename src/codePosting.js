@@ -244,20 +244,37 @@ async function publishRowsToTargets(
     logToFile,
   );
   const rowChunks = chunkArray(rowsToPublish, botConfig.maxCodesPerMessage);
-  const channel = await client.channels.fetch(channelId);
   const postedRows = [];
 
   try {
+    const channel = await client.channels.fetch(channelId);
+    logToFile(
+      `Resolved ${getGameLabel(gameType)} target channel ${channelId} for ${rowsToPublish.length} code(s).`,
+    );
+
     for (const rowChunk of rowChunks) {
       const codeChunk = rowChunk.map((row) => new CONSTS.PromoCodeInfo(row.code, row.description));
       const messageData = await EmbedFromCodes(codeChunk, gameType);
 
       if (channel) {
-        await sendComponentMessage(channel, messageData);
-        rememberRecentlyPostedRows(rowChunk, gameType);
+        const chunkCodes = rowChunk.map((row) => row.code).join(', ');
         logToFile(
-          `Posted ${getGameLabel(gameType)} code chunk to channel ${channelId}: ${rowChunk.map((row) => row.code).join(', ')}`,
+          `Sending ${getGameLabel(gameType)} code chunk to channel ${channelId}: ${chunkCodes}`,
         );
+
+        try {
+          await sendComponentMessage(channel, messageData);
+          rememberRecentlyPostedRows(rowChunk, gameType);
+          logToFile(
+            `Posted ${getGameLabel(gameType)} code chunk to channel ${channelId}: ${chunkCodes}`,
+          );
+        } catch (error) {
+          logToFile(
+            `Failed to post ${getGameLabel(gameType)} code chunk to channel ${channelId}: ${chunkCodes} | ${error.message}`,
+            'ERROR',
+          );
+          throw error;
+        }
       }
 
       if (typeof markSentFn === 'function') {
@@ -441,7 +458,12 @@ export async function processGameCodes(
     const {
       rowsToPost,
       rowNumbersToDelete,
+      rowNumbersToFinalize,
     } = await prepareRowsForPublication(gameType, pendingRows, promoLogToFile);
+
+    logToFile(
+      `Prepared ${getGameLabel(gameType)} pending rows: total=${pendingRows.length}, toPost=${rowsToPost.length}, toDelete=${rowNumbersToDelete.length}, toFinalize=${rowNumbersToFinalize?.length || 0}.`,
+    );
 
     if (rowNumbersToDelete.length > 0) {
       await deleteCodesFn(rowNumbersToDelete);

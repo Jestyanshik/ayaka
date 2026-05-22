@@ -149,6 +149,34 @@ function getGameKey(gameType) {
   }
 }
 
+function getGameTypeFromKey(gameKey) {
+  switch (String(gameKey || '').trim().toLowerCase()) {
+    case 'genshin':
+      return CONSTS.Games.Genshin_Impact;
+    case 'hsr':
+      return CONSTS.Games.HSR;
+    case 'zzz':
+      return CONSTS.Games.ZZZ;
+    default:
+      return null;
+  }
+}
+
+export function getAutoRedeemGameTypesForAccounts(accounts = []) {
+  const gameTypes = new Set();
+
+  for (const account of Array.isArray(accounts) ? accounts : []) {
+    for (const gameKey of Array.isArray(account?.games) ? account.games : []) {
+      const gameType = getGameTypeFromKey(gameKey);
+      if (gameType !== null) {
+        gameTypes.add(gameType);
+      }
+    }
+  }
+
+  return [...gameTypes];
+}
+
 function getGameValidationReadModel(gameType) {
   switch (gameType) {
     case CONSTS.Games.Genshin_Impact:
@@ -1003,31 +1031,27 @@ export async function backfillActiveCodesForEligibleSubscribers(logToFile = () =
       continue;
     }
 
-    const enabledGames = [
-      subscriber.codeNotificationsGI ? CONSTS.Games.Genshin_Impact : null,
-      subscriber.codeNotificationsHSR ? CONSTS.Games.HSR : null,
-      subscriber.codeNotificationsZZZ ? CONSTS.Games.ZZZ : null,
-    ].filter(Boolean);
+    const linkedAccounts = allAccounts.filter((account) => (
+        String(account.ownerUserId || '').trim() === String(subscriber.userId || '').trim()
+        && account.sessionStateEnc
+      ));
 
-    if (enabledGames.length === 0) {
+    const redeemGameTypes = getAutoRedeemGameTypesForAccounts(linkedAccounts);
+    if (redeemGameTypes.length === 0) {
       continue;
     }
 
-    const linkedAccounts = allAccounts
-      .filter((account) => (
-        String(account.ownerUserId || '').trim() === String(subscriber.userId || '').trim()
-        && account.sessionStateEnc
-      ))
+    const linkedAccountSignature = linkedAccounts
       .map((account) => `${account.id}:${(Array.isArray(account.games) ? account.games : []).slice().sort().join(',')}`)
       .sort();
 
-    if (linkedAccounts.length === 0) {
+    if (linkedAccountSignature.length === 0) {
       continue;
     }
 
     const signature = JSON.stringify({
-      enabledGames: enabledGames.map((gameType) => getGameKey(gameType)).sort(),
-      linkedAccounts,
+      redeemGames: redeemGameTypes.map((gameType) => getGameKey(gameType)).sort(),
+      linkedAccounts: linkedAccountSignature,
     });
 
     if (cache[subscriber.userId] === signature) {
@@ -1037,7 +1061,7 @@ export async function backfillActiveCodesForEligibleSubscribers(logToFile = () =
     logToFile(`Subscriber active-code backfill scheduled for user ${subscriber.userId}.`);
     await redeemCurrentActiveCodesForSubscriber({
       userId: subscriber.userId,
-      gameTypes: enabledGames,
+      gameTypes: redeemGameTypes,
       logToFile,
     });
 

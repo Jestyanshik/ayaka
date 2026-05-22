@@ -13,7 +13,7 @@ import {
   createRedeemConnectRequest,
 } from './redeemer/connectFlow.js';
 import { listRedeemerAccounts } from './redeemer/accountStore.js';
-import { redeemCurrentActiveCodesForSubscriber } from './redeemer/autoRedeem.js';
+import { getAutoRedeemGameTypesForAccounts, redeemCurrentActiveCodesForSubscriber } from './redeemer/autoRedeem.js';
 import { getRedeemGame, getRedeemServer } from './redeemer/constants.js';
 import {
   GetCurrentActiveCodesGI,
@@ -172,24 +172,18 @@ export async function handleSubscribeInteraction({ interaction, logToFile }) {
         `<@${interaction.user.id}>, пїЅпїЅпїЅ Auto_Check_In / Auto_Code_Redemption пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ HoYoverse пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ \`/redeem-connect\`.`,
       ].join('\n');
     } else if (nextAutoCodeRedemption) {
-      const enabledGames = [
-        nextCodeNotificationsGI ? CONSTS.Games.Genshin_Impact : null,
-        nextCodeNotificationsHSR ? CONSTS.Games.HSR : null,
-        nextCodeNotificationsZZZ ? CONSTS.Games.ZZZ : null,
-      ].filter(Boolean);
-      const newlyEnabledGames = [
-        nextCodeNotificationsGI && !currentRow?.codeNotificationsGI ? CONSTS.Games.Genshin_Impact : null,
-        nextCodeNotificationsHSR && !currentRow?.codeNotificationsHSR ? CONSTS.Games.HSR : null,
-        nextCodeNotificationsZZZ && !currentRow?.codeNotificationsZZZ ? CONSTS.Games.ZZZ : null,
-      ].filter(Boolean);
+      const subscriberAccounts = linkedAccounts.filter((account) => (
+        String(account.ownerUserId || '').trim() === interaction.user.id
+        && account.sessionStateEnc
+      ));
+      const redeemGameTypes = getAutoRedeemGameTypesForAccounts(subscriberAccounts);
       const shouldBackfillActiveCodes = upsertResult.created
-        || currentRow?.autoCodeRedemption !== true
-        || newlyEnabledGames.length > 0;
+        || currentRow?.autoCodeRedemption !== true;
 
-      if (shouldBackfillActiveCodes && enabledGames.length > 0) {
+      if (shouldBackfillActiveCodes && redeemGameTypes.length > 0) {
         const backfillSummaries = await redeemCurrentActiveCodesForSubscriber({
           userId: interaction.user.id,
-          gameTypes: enabledGames,
+          gameTypes: redeemGameTypes,
           logToFile,
         });
 
