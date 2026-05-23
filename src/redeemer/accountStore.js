@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { files } from '../config.js';
 import { logToFile } from '../logger.js';
@@ -46,6 +46,7 @@ function normalizeAccountStatusDetailsValue(value) {
 let redeemerMutationQueue = Promise.resolve();
 const ACCOUNT_LOCK_RETRY_MS = 100;
 const ACCOUNT_LOCK_TIMEOUT_MS = 10_000;
+const ACCOUNT_LOCK_STALE_MS = 5 * 60 * 1000;
 
 function sanitizeAccountId(accountId) {
   return String(accountId || '')
@@ -275,6 +276,20 @@ async function acquireAccountsLock() {
         throw error;
       }
 
+      try {
+        const lockStats = await stat(lockPath);
+        const ageMs = Date.now() - Number(lockStats.mtimeMs || 0);
+        if (Number.isFinite(ageMs) && ageMs >= ACCOUNT_LOCK_STALE_MS) {
+          await rm(lockPath, { recursive: true, force: true });
+          logToFile(`[redeemer-lock] Removed stale account lock: path=${lockPath} ageMs=${Math.floor(ageMs)} reason=stale_lock_cleanup`, 'WARN').catch(() => {});
+          continue;
+        }
+      } catch (statError) {
+        if (statError?.code === 'ENOENT') {
+          continue;
+        }
+      }
+
       if ((Date.now() - startedAt) >= ACCOUNT_LOCK_TIMEOUT_MS) {
         throw new Error(`Timed out waiting for redeemer account lock: ${lockPath}`);
       }
@@ -346,8 +361,6 @@ async function runRedeemerMutation(task) {
 }
 
 async function persistAccountsWithBestEffort(data) {
-  await writeFallbackAccountsFile(data);
-
   try {
     await ReplaceRedeemerAccountsSheet(data.accounts);
   } catch (error) {
@@ -509,7 +522,7 @@ export async function upsertRedeemerAccount({
   storageState,
   accountStatus,
 }) {
-  return runRedeemerMutation(async () => {
+  const mutation = await runRedeemerMutation(async () => {
     const normalizedAccountId = sanitizeAccountId(accountId);
     if (!normalizedAccountId) {
       throw new Error('Account ID is required.');
@@ -596,28 +609,40 @@ export async function upsertRedeemerAccount({
       );
     });
 
-    await persistAccountsWithBestEffort(fallback);
-    return mapSheetAccount(mergedEntry);
+    await writeFallbackAccountsFile(fallback);
+    return {
+      account: mapSheetAccount(mergedEntry),
+      syncData: fallback,
+    };
   });
+  await persistAccountsWithBestEffort(mutation.syncData);
+  return mutation.account;
 }
 
 export async function removeRedeemerAccountsByPredicate(predicate) {
-  return runRedeemerMutation(async () => {
+  const mutation = await runRedeemerMutation(async () => {
     const fallback = await hydrateAccountsFromSheetIfNeeded(await readFallbackAccountsFile());
     const beforeCount = fallback.accounts.length;
     fallback.accounts = fallback.accounts.filter((account) => !predicate(mapSheetAccount(account)));
     const removedCount = beforeCount - fallback.accounts.length;
 
     if (removedCount > 0) {
-      await persistAccountsWithBestEffort(fallback);
+      await writeFallbackAccountsFile(fallback);
     }
 
-    return removedCount;
+    return {
+      removedCount,
+      syncData: removedCount > 0 ? fallback : null,
+    };
   });
+  if (mutation.syncData) {
+    await persistAccountsWithBestEffort(mutation.syncData);
+  }
+  return mutation.removedCount;
 }
 
 export async function updateRedeemerAccountsByPredicate(predicate, updater) {
-  return runRedeemerMutation(async () => {
+  const mutation = await runRedeemerMutation(async () => {
     const fallback = await hydrateAccountsFromSheetIfNeeded(await readFallbackAccountsFile());
     let changed = false;
 
@@ -637,11 +662,18 @@ export async function updateRedeemerAccountsByPredicate(predicate, updater) {
     });
 
     if (changed) {
-      await persistAccountsWithBestEffort(fallback);
+      await writeFallbackAccountsFile(fallback);
     }
 
-    return changed;
+    return {
+      changed,
+      syncData: changed ? fallback : null,
+    };
   });
+  if (mutation.syncData) {
+    await persistAccountsWithBestEffort(mutation.syncData);
+  }
+  return mutation.changed;
 }
 
 export async function updateRedeemerAccountStatus(accountId, accountStatus, extraUpdates = {}) {

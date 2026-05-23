@@ -117,6 +117,8 @@ export async function markRedeemerAccountIssue({
   stage,
   retcode = null,
   message = '',
+  notifyOwner = true,
+  notifyAdmin = true,
   logToFile = () => {},
 }) {
   if (!account?.id) {
@@ -151,7 +153,7 @@ export async function markRedeemerAccountIssue({
     'Please run `/redeem-connect` again to refresh your HoYoverse session.',
   ];
 
-  if (ownerUserId && await isSessionErrorDmEnabled(ownerUserId)) {
+  if (notifyOwner && ownerUserId && await isSessionErrorDmEnabled(ownerUserId)) {
     sendDirectMessage(ownerUserId, ownerLines.join('\n')).catch((error) => {
       logToFile(`Failed to DM redeemer owner ${ownerUserId} for account ${account.id}: ${error.message}`, 'ERROR');
     });
@@ -167,10 +169,12 @@ export async function markRedeemerAccountIssue({
     `Error: ${normalizeText(message) || 'unknown error'}`,
   ];
 
-  for (const adminUserId of getAdminDmUserIds()) {
-    sendDirectMessage(adminUserId, adminLines.join('\n')).catch((error) => {
-      logToFile(`Failed to DM admin ${adminUserId} for account ${account.id}: ${error.message}`, 'ERROR');
-    });
+  if (notifyAdmin) {
+    for (const adminUserId of getAdminDmUserIds()) {
+      sendDirectMessage(adminUserId, adminLines.join('\n')).catch((error) => {
+        logToFile(`Failed to DM admin ${adminUserId} for account ${account.id}: ${error.message}`, 'ERROR');
+      });
+    }
   }
 
   return true;

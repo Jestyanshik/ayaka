@@ -490,6 +490,8 @@ async function persistAccountSessionCheckResult(account, accountResults, logToFi
       stage: reconnectMatch.stage || 'verifyCookieToken',
       retcode: reconnectMatch.retcode ?? -100,
       message: reconnectMatch.message || 'reconnect required',
+      notifyOwner: false,
+      notifyAdmin: false,
       logToFile,
     });
     await updateRedeemerAccountStatus(account.id, {
@@ -661,9 +663,10 @@ async function runRedeemerSessionCheck(message, logToFile) {
       return await checkSingleAccountSessions(account, codeByGame, logToFile);
     } catch (error) {
       logToFile(`Session check account failed: account=${account.id} error=${error.message}`, 'ERROR');
-      const fallbackResult = summarizeGameProbeOutcome({
+      const fallbackResult = summarizeSessionRedeemOutcome({
         account,
         gameKey: 'all',
+        code: '',
         error,
       });
       await updateRedeemerAccountStatus(account.id, {
