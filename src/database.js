@@ -20,16 +20,16 @@ const SHEET_HEADERS = {
   subscribers: [[
     'Username',
     'UserId',
-    'Code_Notifications_GI',
-    'Code_Notifications_HSR',
-    'Code_Notifications_ZZZ',
-    'Auto_Check_In',
-    'Auto_Code_Redemption',
-    'Session_Error_DM',
-    'AddedAt',
-    'LastDeliveredAt',
-    'DeliveryStatus',
-    'FailuresCount',
+    'GI Notifications',
+    'HSR Notifications',
+    'ZZZ Notifications',
+    'Auto Check-In',
+    'Auto Redeem',
+    'Reconnect DM',
+    'Subscribed At',
+    'Last Notification',
+    'Notification Status',
+    'DM Failures',
   ]],
   redeemerAccounts: [[
     'Account ID',
@@ -81,6 +81,22 @@ const KNOWN_ALPHA_ONLY_PROMO_CODES = new Set([
   'STARRAILGIFT',
   'ZZZGIFT',
 ]);
+const SUBSCRIBER_BOOLEAN_COLUMN_START = 2;
+const SUBSCRIBER_BOOLEAN_COLUMN_END = 8;
+const SUBSCRIBER_HEADER_NOTES = [
+  '',
+  '',
+  'Receive Genshin promo codes.',
+  'Receive Honkai: Star Rail promo codes.',
+  'Receive Zenless Zone Zero promo codes.',
+  'Run daily HoYoLab check-in automatically.',
+  'Redeem active promo codes automatically.',
+  'Receive a DM when a saved HoYoverse session expires and needs reconnect.',
+  'When the subscriber first appeared in the sheet.',
+  'When Ayaka last sent a notification DM.',
+  'Readable notification delivery state.',
+  'How many DM delivery failures happened in a row.',
+];
 
 function parsePromoCodes(data) {
   return data
@@ -142,7 +158,7 @@ function isLikelyDiscordUserId(value) {
 }
 
 function isLikelyAddedAt(value) {
-  return /^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}$/u.test((value || '').trim());
+  return /^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}(?::\d{2})?$/u.test((value || '').trim());
 }
 
 function normalizeSource(source, fallback = '') {
@@ -156,6 +172,14 @@ function parseFailuresCount(value) {
 
 function normalizeBooleanCellValue(value, fallback = 'FALSE') {
   const normalized = String(value ?? '').trim().toUpperCase();
+  if (['TRUE', 'ON', '1', 'YES'].includes(normalized)) {
+    return 'TRUE';
+  }
+
+  if (['FALSE', 'OFF', '0', 'NO'].includes(normalized)) {
+    return 'FALSE';
+  }
+
   if (normalized === 'TRUE' || normalized === 'FALSE') {
     return normalized;
   }
@@ -166,6 +190,122 @@ function normalizeBooleanCellValue(value, fallback = 'FALSE') {
 function booleanCellToPrimitive(value, fallback = true) {
   const normalized = normalizeBooleanCellValue(value, fallback ? 'TRUE' : 'FALSE');
   return normalized === 'TRUE';
+}
+
+function booleanCellToDisplayValue(value, fallback = true) {
+  return booleanCellToPrimitive(value, fallback) ? 'ON' : 'OFF';
+}
+
+function parseSubscriberNotificationStatus(value) {
+  const normalized = String(value ?? '').trim().toLowerCase();
+  if (!normalized) {
+    return 'never_sent';
+  }
+
+  if (['ok', 'true', 'on', '1', 'sent', 'success'].includes(normalized)) {
+    return 'ok';
+  }
+
+  if (['failed', 'false', 'off', '0', 'error'].includes(normalized)) {
+    return 'failed';
+  }
+
+  if (['never_sent', 'never sent', 'not sent', 'no notifications', 'never'].includes(normalized)) {
+    return 'never_sent';
+  }
+
+  return normalized;
+}
+
+function formatSubscriberNotificationStatus(value) {
+  switch (parseSubscriberNotificationStatus(value)) {
+    case 'ok':
+      return 'OK';
+    case 'failed':
+      return 'Failed';
+    case 'never_sent':
+    default:
+      return 'Never Sent';
+  }
+}
+
+function normalizeSubscriberStatusForDisplay(notificationStatus, lastNotification = '') {
+  const normalizedStatus = parseSubscriberNotificationStatus(notificationStatus);
+  if (!parseDisplayDateTime(lastNotification) && normalizedStatus === 'ok') {
+    return 'never_sent';
+  }
+
+  return normalizedStatus;
+}
+
+function parseDisplayDateTime(value) {
+  const normalized = String(value || '').trim();
+  if (!normalized) {
+    return null;
+  }
+
+  const directParsed = Date.parse(normalized);
+  if (Number.isFinite(directParsed)) {
+    return new Date(directParsed);
+  }
+
+  const match = normalized.match(/^(\d{2})\.(\d{2})\.(\d{4})(?: (\d{2}):(\d{2})(?::(\d{2}))?)?$/u);
+  if (!match) {
+    return null;
+  }
+
+  const [, day, month, year, hours = '00', minutes = '00', seconds = '00'] = match;
+  const parsed = new Date(
+    Number(year),
+    Number(month) - 1,
+    Number(day),
+    Number(hours),
+    Number(minutes),
+    Number(seconds),
+  );
+
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function formatReadableDateTime(value, fallback = 'Never') {
+  const parsed = value instanceof Date ? value : parseDisplayDateTime(value);
+  if (!parsed) {
+    return fallback;
+  }
+
+  const pad = (entry) => String(entry).padStart(2, '0');
+  return `${pad(parsed.getDate())}.${pad(parsed.getMonth() + 1)}.${parsed.getFullYear()} ${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`;
+}
+
+function buildSubscriberRowValues({
+  username = '',
+  userId = '',
+  codeNotificationsGI = 'TRUE',
+  codeNotificationsHSR = 'TRUE',
+  codeNotificationsZZZ = 'TRUE',
+  autoCheckIn = 'TRUE',
+  autoCodeRedemption = 'TRUE',
+  sessionErrorDm = 'TRUE',
+  subscribedAt = '',
+  lastNotification = '',
+  notificationStatus = 'never_sent',
+  failuresCount = 0,
+}) {
+  const effectiveNotificationStatus = normalizeSubscriberStatusForDisplay(notificationStatus, lastNotification);
+  return [
+    String(username || '').trim(),
+    String(userId || '').trim(),
+    booleanCellToDisplayValue(codeNotificationsGI, true),
+    booleanCellToDisplayValue(codeNotificationsHSR, true),
+    booleanCellToDisplayValue(codeNotificationsZZZ, true),
+    booleanCellToDisplayValue(autoCheckIn, true),
+    booleanCellToDisplayValue(autoCodeRedemption, true),
+    booleanCellToDisplayValue(sessionErrorDm, true),
+    formatReadableDateTime(subscribedAt, 'Never'),
+    formatReadableDateTime(lastNotification, 'Not Sent'),
+    formatSubscriberNotificationStatus(effectiveNotificationStatus || 'never_sent') || 'No Notifications',
+    String(parseFailuresCount(failuresCount)),
+  ];
 }
 
 function getDescriptionScore(description) {
@@ -479,7 +619,7 @@ async function ensureSheetExists(sheets, spreadsheetId, sheetTitle) {
   }
 
   if (sheetTitle === SHEET_NAMES.Subscribers) {
-    await ensureSubscriberCheckboxColumns(sheets, spreadsheetId);
+    await ensureSubscriberSheetPresentationSafely(sheets, spreadsheetId);
   }
 }
 
@@ -757,7 +897,7 @@ async function cleanSuspiciousCodeDescriptions() {
 function buildBooleanCellFormat(value) {
   const normalized = String(value || '').trim().toUpperCase();
 
-  if (normalized === 'TRUE') {
+  if (normalized === 'TRUE' || normalized === 'ON' || normalized === '1') {
     return {
       backgroundColor: {
         red: 0.80,
@@ -775,18 +915,18 @@ function buildBooleanCellFormat(value) {
     };
   }
 
-  if (normalized === 'FALSE') {
+  if (normalized === 'FALSE' || normalized === 'OFF' || normalized === '0') {
     return {
       backgroundColor: {
-        red: 0.98,
-        green: 0.83,
-        blue: 0.83,
+        red: 0.92,
+        green: 0.92,
+        blue: 0.92,
       },
       textFormat: {
         foregroundColor: {
-          red: 0.65,
-          green: 0.12,
-          blue: 0.09,
+          red: 0.35,
+          green: 0.35,
+          blue: 0.35,
         },
         bold: true,
       },
@@ -826,7 +966,7 @@ async function getSheetMetadata(sheets, spreadsheetId, sheetTitle) {
   return sheet;
 }
 
-async function ensureSubscriberCheckboxColumns(sheets, spreadsheetId) {
+async function ensureSubscriberSheetPresentation(sheets, spreadsheetId) {
   const sheet = await getSheetMetadata(sheets, spreadsheetId, SHEET_NAMES.Subscribers);
   await runGoogleRequest(
     () => sheets.spreadsheets.batchUpdate({
@@ -834,17 +974,59 @@ async function ensureSubscriberCheckboxColumns(sheets, spreadsheetId) {
       requestBody: {
         requests: [
           {
+            updateSheetProperties: {
+              properties: {
+                sheetId: sheet.properties.sheetId,
+                gridProperties: {
+                  frozenRowCount: 1,
+                },
+              },
+              fields: 'gridProperties.frozenRowCount',
+            },
+          },
+          {
+            repeatCell: {
+              range: {
+                sheetId: sheet.properties.sheetId,
+                startRowIndex: 0,
+                endRowIndex: 1,
+              },
+              cell: {
+                userEnteredFormat: {
+                  backgroundColor: {
+                    red: 0.89,
+                    green: 0.93,
+                    blue: 0.98,
+                  },
+                  textFormat: {
+                    bold: true,
+                    foregroundColor: {
+                      red: 0.12,
+                      green: 0.24,
+                      blue: 0.36,
+                    },
+                  },
+                },
+              },
+              fields: 'userEnteredFormat(backgroundColor,textFormat.bold,textFormat.foregroundColor)',
+            },
+          },
+          {
             repeatCell: {
               range: {
                 sheetId: sheet.properties.sheetId,
                 startRowIndex: 1,
-                startColumnIndex: 2,
-                endColumnIndex: 8,
+                startColumnIndex: SUBSCRIBER_BOOLEAN_COLUMN_START,
+                endColumnIndex: SUBSCRIBER_BOOLEAN_COLUMN_END,
               },
               cell: {
                 dataValidation: {
                   condition: {
-                    type: 'BOOLEAN',
+                    type: 'ONE_OF_LIST',
+                    values: [
+                      { userEnteredValue: 'ON' },
+                      { userEnteredValue: 'OFF' },
+                    ],
                   },
                   strict: true,
                   showCustomUi: true,
@@ -853,11 +1035,57 @@ async function ensureSubscriberCheckboxColumns(sheets, spreadsheetId) {
               fields: 'dataValidation',
             },
           },
+          {
+            autoResizeDimensions: {
+              dimensions: {
+                sheetId: sheet.properties.sheetId,
+                dimension: 'COLUMNS',
+                startIndex: 0,
+                endIndex: 12,
+              },
+            },
+          },
         ],
       },
     }),
-    { label: 'Ensure subscriber checkbox columns' },
+    { label: 'Ensure subscriber sheet presentation' },
   );
+
+  await runGoogleRequest(
+    () => sheets.spreadsheets.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        requests: [
+          {
+            updateCells: {
+              rows: [
+                {
+                  values: SUBSCRIBER_HEADER_NOTES.map((note) => ({
+                    note,
+                  })),
+                },
+              ],
+              fields: 'note',
+              start: {
+                sheetId: sheet.properties.sheetId,
+                rowIndex: 0,
+                columnIndex: 0,
+              },
+            },
+          },
+        ],
+      },
+    }),
+    { label: 'Ensure subscriber header notes' },
+  );
+}
+
+async function ensureSubscriberSheetPresentationSafely(sheets, spreadsheetId) {
+  try {
+    await ensureSubscriberSheetPresentation(sheets, spreadsheetId);
+  } catch (error) {
+    logToFile(`[sheet-sync] Ensure subscriber sheet presentation failed: ${error.message}`, 'ERROR').catch(() => {});
+  }
 }
 
 async function formatBooleanColumnCells(sheets, spreadsheetId, sheetTitle, updates, columnIndex, label) {
@@ -888,6 +1116,41 @@ async function formatBooleanColumnCells(sheets, spreadsheetId, sheetTitle, updat
       },
     }),
     { label: `Format ${label} cells in ${sheetTitle}` },
+  );
+}
+
+async function formatSubscriberToggleCells(sheets, spreadsheetId, updates) {
+  if (!updates.length) {
+    return;
+  }
+
+  const sheet = await getSheetMetadata(sheets, spreadsheetId, SHEET_NAMES.Subscribers);
+  await runGoogleRequest(
+    () => sheets.spreadsheets.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        requests: updates.flatMap(({ rowNumber, values }) => (
+          (Array.isArray(values) ? values : [])
+            .slice(0, SUBSCRIBER_BOOLEAN_COLUMN_END - SUBSCRIBER_BOOLEAN_COLUMN_START)
+            .map((value, index) => ({
+              repeatCell: {
+                range: {
+                  sheetId: sheet.properties.sheetId,
+                  startRowIndex: rowNumber - 1,
+                  endRowIndex: rowNumber,
+                  startColumnIndex: SUBSCRIBER_BOOLEAN_COLUMN_START + index,
+                  endColumnIndex: SUBSCRIBER_BOOLEAN_COLUMN_START + index + 1,
+                },
+                cell: {
+                  userEnteredFormat: buildBooleanCellFormat(value),
+                },
+                fields: 'userEnteredFormat(backgroundColor,textFormat.foregroundColor,textFormat.bold)',
+              },
+            }))
+        )),
+      },
+    }),
+    { label: `Format ${updates.length} subscriber toggle row(s)` },
   );
 }
 
@@ -1424,7 +1687,10 @@ async function getSubscriberRows() {
           : (row.length === 2 && isLikelyDiscordUserId(row[0]) && isLikelyAddedAt(row[1]) ? row[1] : '')
       )?.trim() || '',
       lastDeliveredAt: row.length >= 12 ? row[9]?.trim() || '' : row.length >= 11 ? row[8]?.trim() || '' : row.length >= 9 ? row[6]?.trim() || '' : row.length >= 4 ? row[3]?.trim() || '' : '',
-      deliveryStatus: row.length >= 12 ? row[10]?.trim() || '' : row.length >= 11 ? row[9]?.trim() || '' : row.length >= 9 ? row[7]?.trim() || '' : row.length >= 5 ? row[4]?.trim() || '' : '',
+      deliveryStatus: normalizeSubscriberStatusForDisplay(
+        row.length >= 12 ? row[10]?.trim() || '' : row.length >= 11 ? row[9]?.trim() || '' : row.length >= 9 ? row[7]?.trim() || '' : row.length >= 5 ? row[4]?.trim() || '' : '',
+        row.length >= 12 ? row[9]?.trim() || '' : row.length >= 11 ? row[8]?.trim() || '' : row.length >= 9 ? row[6]?.trim() || '' : row.length >= 4 ? row[3]?.trim() || '' : '',
+      ),
       failuresCount: row.length >= 12 ? parseFailuresCount(row[11]) : row.length >= 11 ? parseFailuresCount(row[10]) : row.length >= 9 ? parseFailuresCount(row[8]) : row.length >= 6 ? parseFailuresCount(row[5]) : 0,
     })).filter((row) => row.userId),
   };
@@ -1532,6 +1798,29 @@ async function addSubscribersToSheet(subscribers) {
   }
 
   const addedAt = formatAddedAt();
+  const appendedRows = missingSubscribers.map(({
+    userId,
+    username,
+    codeNotificationsGI,
+    codeNotificationsHSR,
+    codeNotificationsZZZ,
+    autoCheckIn,
+    autoCodeRedemption,
+    sessionErrorDm,
+  }) => buildSubscriberRowValues({
+    username,
+    userId,
+    codeNotificationsGI,
+    codeNotificationsHSR,
+    codeNotificationsZZZ,
+    autoCheckIn,
+    autoCodeRedemption,
+    sessionErrorDm,
+    subscribedAt: addedAt,
+    lastNotification: '',
+    notificationStatus: 'never_sent',
+    failuresCount: 0,
+  }));
   await runGoogleRequest(
     () => sheets.spreadsheets.values.append({
       spreadsheetId,
@@ -1539,33 +1828,29 @@ async function addSubscribersToSheet(subscribers) {
       valueInputOption: 'USER_ENTERED',
       insertDataOption: 'INSERT_ROWS',
       requestBody: {
-        values: missingSubscribers.map(({
-          userId,
-          username,
-          codeNotificationsGI,
-          codeNotificationsHSR,
-          codeNotificationsZZZ,
-          autoCheckIn,
-          autoCodeRedemption,
-          sessionErrorDm,
-        }) => [
-          username,
-          userId,
-          booleanCellToPrimitive(codeNotificationsGI, true),
-          booleanCellToPrimitive(codeNotificationsHSR, true),
-          booleanCellToPrimitive(codeNotificationsZZZ, true),
-          booleanCellToPrimitive(autoCheckIn, true),
-          booleanCellToPrimitive(autoCodeRedemption, true),
-          booleanCellToPrimitive(sessionErrorDm, true),
-          addedAt,
-          '',
-          'never_sent',
-          '0',
-        ]),
+        values: appendedRows,
       },
     }),
     { label: `Append ${missingSubscribers.length} subscriber(s)` },
   );
+
+  const appendResponse = await runGoogleRequest(
+    () => sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: `${SHEET_NAMES.Subscribers}!A2:L`,
+    }),
+    { label: 'Read subscriber rows after append' },
+  ).catch(() => ({ data: {} }));
+  const totalRows = appendResponse.data.values?.length || 0;
+  const startRowNumber = Math.max(2, totalRows - missingSubscribers.length + 2);
+  await formatSubscriberToggleCells(
+    sheets,
+    spreadsheetId,
+    appendedRows.map((values, index) => ({
+      rowNumber: startRowNumber + index,
+      values: values.slice(SUBSCRIBER_BOOLEAN_COLUMN_START, SUBSCRIBER_BOOLEAN_COLUMN_END),
+    })),
+  ).catch(() => {});
 
   return missingSubscribers.map(({ userId }) => userId);
 }
@@ -1625,25 +1910,38 @@ async function updateSubscriberUsernames(entries) {
           return isLegacyTwoColumnRow
             ? {
                 range: `${SHEET_NAMES.Subscribers}!A${rowNumber}:L${rowNumber}`,
-                values: [[username, userId, true, true, true, true, true, true, addedAt, '', 'never_sent', '0']],
+                values: [buildSubscriberRowValues({
+                  username,
+                  userId,
+                  codeNotificationsGI: 'TRUE',
+                  codeNotificationsHSR: 'TRUE',
+                  codeNotificationsZZZ: 'TRUE',
+                  autoCheckIn: 'TRUE',
+                  autoCodeRedemption: 'TRUE',
+                  sessionErrorDm: 'TRUE',
+                  subscribedAt: addedAt,
+                  lastNotification: '',
+                  notificationStatus: 'never_sent',
+                  failuresCount: 0,
+                })],
               }
             : isLegacyStructuredRow
               ? {
                   range: `${SHEET_NAMES.Subscribers}!A${rowNumber}:L${rowNumber}`,
-                  values: [[
+                  values: [buildSubscriberRowValues({
                     username,
                     userId,
-                    target?.codeNotificationsGI ?? true,
-                    target?.codeNotificationsHSR ?? true,
-                    target?.codeNotificationsZZZ ?? true,
-                    target?.autoCheckIn ?? true,
-                    target?.autoCodeRedemption ?? true,
-                    target?.sessionErrorDm ?? true,
-                    target.addedAt,
-                    target.lastDeliveredAt,
-                    target.deliveryStatus || 'never_sent',
-                    String(target.failuresCount || 0),
-                  ]],
+                    codeNotificationsGI: target?.codeNotificationsGI ? 'TRUE' : 'FALSE',
+                    codeNotificationsHSR: target?.codeNotificationsHSR ? 'TRUE' : 'FALSE',
+                    codeNotificationsZZZ: target?.codeNotificationsZZZ ? 'TRUE' : 'FALSE',
+                    autoCheckIn: target?.autoCheckIn ? 'TRUE' : 'FALSE',
+                    autoCodeRedemption: target?.autoCodeRedemption ? 'TRUE' : 'FALSE',
+                    sessionErrorDm: target?.sessionErrorDm ? 'TRUE' : 'FALSE',
+                    subscribedAt: target?.addedAt,
+                    lastNotification: target?.lastDeliveredAt,
+                    notificationStatus: target?.deliveryStatus || 'never_sent',
+                    failuresCount: target?.failuresCount || 0,
+                  })],
                 }
             : {
                 range: `${SHEET_NAMES.Subscribers}!A${rowNumber}`,
@@ -1655,26 +1953,50 @@ async function updateSubscriberUsernames(entries) {
     { label: `Update ${updates.length} subscriber username(s)` },
   );
 
+  await formatSubscriberToggleCells(
+    sheets,
+    spreadsheetId,
+    updates
+      .filter(({ rawRow }) => (
+        (rawRow.length === 2 && isLikelyDiscordUserId(rawRow[0]) && isLikelyAddedAt(rawRow[1]))
+        || (rawRow.length >= 3 && rawRow.length < 12)
+      ))
+      .map(({ rowNumber }) => {
+        const target = rows.find((row) => row.rowNumber === rowNumber);
+        return {
+          rowNumber,
+          values: buildSubscriberRowValues({
+            codeNotificationsGI: target?.codeNotificationsGI ? 'TRUE' : 'FALSE',
+            codeNotificationsHSR: target?.codeNotificationsHSR ? 'TRUE' : 'FALSE',
+            codeNotificationsZZZ: target?.codeNotificationsZZZ ? 'TRUE' : 'FALSE',
+            autoCheckIn: target?.autoCheckIn ? 'TRUE' : 'FALSE',
+            autoCodeRedemption: target?.autoCodeRedemption ? 'TRUE' : 'FALSE',
+            sessionErrorDm: target?.sessionErrorDm ? 'TRUE' : 'FALSE',
+          }).slice(SUBSCRIBER_BOOLEAN_COLUMN_START, SUBSCRIBER_BOOLEAN_COLUMN_END),
+        };
+      }),
+  ).catch(() => {});
+
   return updates.length;
 }
 
 async function upsertSubscriberPreferences(userId, username = '', options = {}) {
   const { sheets, spreadsheetId, rows } = await getSubscriberRows();
   const target = rows.find((row) => row.userId === userId);
-  const values = [
-    username || target?.username || '',
+  const values = buildSubscriberRowValues({
+    username: username || target?.username || '',
     userId,
-    booleanCellToPrimitive(options.codeNotificationsGI ?? (target?.codeNotificationsGI ? 'TRUE' : 'FALSE'), true),
-    booleanCellToPrimitive(options.codeNotificationsHSR ?? (target?.codeNotificationsHSR ? 'TRUE' : 'FALSE'), true),
-    booleanCellToPrimitive(options.codeNotificationsZZZ ?? (target?.codeNotificationsZZZ ? 'TRUE' : 'FALSE'), true),
-    booleanCellToPrimitive(options.autoCheckIn ?? (target?.autoCheckIn ? 'TRUE' : 'FALSE'), true),
-    booleanCellToPrimitive(options.autoCodeRedemption ?? (target?.autoCodeRedemption ? 'TRUE' : 'FALSE'), true),
-    booleanCellToPrimitive(options.sessionErrorDm ?? (target?.sessionErrorDm ? 'TRUE' : 'FALSE'), true),
-    target?.addedAt || formatAddedAt(),
-    target?.lastDeliveredAt || '',
-    target?.deliveryStatus || 'never_sent',
-    String(target?.failuresCount ?? 0),
-  ];
+    codeNotificationsGI: options.codeNotificationsGI ?? (target?.codeNotificationsGI ? 'TRUE' : 'FALSE'),
+    codeNotificationsHSR: options.codeNotificationsHSR ?? (target?.codeNotificationsHSR ? 'TRUE' : 'FALSE'),
+    codeNotificationsZZZ: options.codeNotificationsZZZ ?? (target?.codeNotificationsZZZ ? 'TRUE' : 'FALSE'),
+    autoCheckIn: options.autoCheckIn ?? (target?.autoCheckIn ? 'TRUE' : 'FALSE'),
+    autoCodeRedemption: options.autoCodeRedemption ?? (target?.autoCodeRedemption ? 'TRUE' : 'FALSE'),
+    sessionErrorDm: options.sessionErrorDm ?? (target?.sessionErrorDm ? 'TRUE' : 'FALSE'),
+    subscribedAt: target?.addedAt || formatAddedAt(),
+    lastNotification: target?.lastDeliveredAt || '',
+    notificationStatus: target?.deliveryStatus || 'never_sent',
+    failuresCount: target?.failuresCount ?? 0,
+  });
 
   if (!target) {
     await addSubscribersToSheet([{
@@ -1701,6 +2023,11 @@ async function upsertSubscriberPreferences(userId, username = '', options = {}) 
     }),
     { label: `Update subscriber preferences for ${userId}` },
   );
+
+  await formatSubscriberToggleCells(sheets, spreadsheetId, [{
+    rowNumber: target.rowNumber,
+    values: values.slice(SUBSCRIBER_BOOLEAN_COLUMN_START, SUBSCRIBER_BOOLEAN_COLUMN_END),
+  }]).catch(() => {});
 
   return { subscribed: true, created: false };
 }
@@ -1752,11 +2079,11 @@ async function updateSubscriberDeliveryStatuses(entries) {
         }) => ([
           {
             range: `${SHEET_NAMES.Subscribers}!J${rowNumber}`,
-            values: [[lastDeliveredAt]],
+            values: [[formatReadableDateTime(lastDeliveredAt, 'Not Sent')]],
           },
           {
             range: `${SHEET_NAMES.Subscribers}!K${rowNumber}`,
-            values: [[deliveryStatus]],
+            values: [[formatSubscriberNotificationStatus(deliveryStatus)]],
           },
           {
             range: `${SHEET_NAMES.Subscribers}!L${rowNumber}`,
@@ -1777,20 +2104,20 @@ async function migrateSubscribersSheetSchema() {
     .map((row) => {
       return {
         rowNumber: row.rowNumber,
-        values: [[
-          row.username,
-          row.userId,
-          row.codeNotificationsGI === true,
-          row.codeNotificationsHSR === true,
-          row.codeNotificationsZZZ === true,
-          row.autoCheckIn === true,
-          row.autoCodeRedemption === true,
-          row.sessionErrorDm === true,
-          row.addedAt || formatAddedAt(),
-          row.lastDeliveredAt || '',
-          row.deliveryStatus || 'never_sent',
-          String(row.failuresCount || 0),
-        ]],
+        values: [buildSubscriberRowValues({
+          username: row.username,
+          userId: row.userId,
+          codeNotificationsGI: row.codeNotificationsGI === true ? 'TRUE' : 'FALSE',
+          codeNotificationsHSR: row.codeNotificationsHSR === true ? 'TRUE' : 'FALSE',
+          codeNotificationsZZZ: row.codeNotificationsZZZ === true ? 'TRUE' : 'FALSE',
+          autoCheckIn: row.autoCheckIn === true ? 'TRUE' : 'FALSE',
+          autoCodeRedemption: row.autoCodeRedemption === true ? 'TRUE' : 'FALSE',
+          sessionErrorDm: row.sessionErrorDm === true ? 'TRUE' : 'FALSE',
+          subscribedAt: row.addedAt || formatAddedAt(),
+          lastNotification: row.lastDeliveredAt || '',
+          notificationStatus: row.deliveryStatus || 'never_sent',
+          failuresCount: row.failuresCount || 0,
+        })],
       };
     })
     .filter(Boolean);
@@ -1811,7 +2138,15 @@ async function migrateSubscribersSheetSchema() {
     );
   }
 
-  await ensureSubscriberCheckboxColumns(sheets, spreadsheetId);
+  await formatSubscriberToggleCells(
+    sheets,
+    spreadsheetId,
+    updates.map(({ rowNumber, values }) => ({
+      rowNumber,
+      values: values[0].slice(SUBSCRIBER_BOOLEAN_COLUMN_START, SUBSCRIBER_BOOLEAN_COLUMN_END),
+    })),
+  ).catch(() => {});
+  await ensureSubscriberSheetPresentationSafely(sheets, spreadsheetId);
   return updates.length;
 }
 
