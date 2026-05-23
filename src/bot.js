@@ -10,6 +10,7 @@ import { parseCodesFromString, validatePromoCodes } from './promoCodeValidation.
 import { runParserScript } from './parserRunner.js';
 import { startRedditPoster } from './redditParser.js';
 import { buildGameJobs } from './gameCatalog.js';
+import { setDiscordClient } from './discordClient.js';
 import {
   backfillActiveCodesForEligibleSubscribers,
   revalidateActiveGenshinCodes,
@@ -67,6 +68,7 @@ export class DiscordBot {
 
     this.client.on('clientReady', async () => {
       try {
+        setDiscordClient(this.client);
         this.channel = await this.client.channels.fetch(CONSTS.DISCORD_CHANNEL_ID);
         logToFile('Bot is ready');
       } catch (error) {

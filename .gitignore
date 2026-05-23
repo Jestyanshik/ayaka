@@ -5,8 +5,17 @@ venv/
 deno.lock
 !.env.example
 bot.log
+*.log
+*.lock
 logs/
 storage/
+data/
+temp/
+src/data/
+AUDIT_REPORT_CHATGPT.md
+*.cache
+*.tmp
+*.temp
 tmp_tts_blocks/
 src/temp/
 __pycache__/

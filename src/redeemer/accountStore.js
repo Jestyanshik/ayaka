@@ -1,6 +1,7 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { files } from '../config.js';
+import { logToFile } from '../logger.js';
 import {
   ListRedeemerAccounts,
   ReadLegacyRedeemerAccountSessions,
@@ -13,6 +14,38 @@ import { resolveHoYoverseAccountProfile } from './sessionProfile.js';
 function nowIso() {
   return new Date().toISOString();
 }
+
+function normalizeAccountStatus(value, fallback = '') {
+  const normalized = String(value || '').trim();
+  return normalized || fallback;
+}
+
+function normalizeAccountStatusDetails(value, fallback = '') {
+  const normalized = String(value || '')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  if (!normalized) {
+    return fallback;
+  }
+
+  return normalized.length > 250
+    ? `${normalized.slice(0, 247)}...`
+    : normalized;
+}
+
+function normalizeAccountStatusDetailsValue(value) {
+  const normalized = String(value || '')
+    .replace(/\s+/gu, ' ')
+    .trim();
+
+  return normalized.length > 250
+    ? `${normalized.slice(0, 247)}...`
+    : normalized;
+}
+
+let redeemerMutationQueue = Promise.resolve();
+const ACCOUNT_LOCK_RETRY_MS = 100;
+const ACCOUNT_LOCK_TIMEOUT_MS = 10_000;
 
 function sanitizeAccountId(accountId) {
   return String(accountId || '')
@@ -98,6 +131,11 @@ function normalizeSheetAccountRow(row) {
     hoyoverseAccountName: row.hoyoverseAccountName || '',
     hoyoverseAccountId: '',
     sessionStateEnc: row.sessionStateEnc || '',
+    connectedAt: row.addedAt || '',
+    lastSessionSaveAt: row.updatedAt || row.lastLoginAt || '',
+    lastRedeemAttemptAt: row.lastRedeemAttemptAt || '',
+    accountStatus: normalizeAccountStatus(row.accountStatus, ''),
+    accountStatusDetails: normalizeAccountStatusDetails(row.accountStatusDetails, ''),
     createdAt: row.addedAt || '',
     updatedAt: row.updatedAt || '',
     lastLoginAt: row.lastLoginAt || '',
@@ -118,6 +156,11 @@ function mergeAccountFromSheet(sheetAccount, fallbackAccount) {
     hoyoverseAccountName: fallbackAccount?.hoyoverseAccountName || sheetAccount.hoyoverseAccountName || '',
     hoyoverseAccountId: fallbackAccount?.hoyoverseAccountId || '',
     sessionStateEnc: fallbackAccount?.sessionStateEnc || sheetAccount.sessionStateEnc || '',
+    connectedAt: sheetAccount.connectedAt || fallbackAccount?.connectedAt || fallbackAccount?.createdAt || '',
+    lastSessionSaveAt: sheetAccount.lastSessionSaveAt || fallbackAccount?.lastSessionSaveAt || fallbackAccount?.lastLoginAt || fallbackAccount?.updatedAt || '',
+    lastRedeemAttemptAt: sheetAccount.lastRedeemAttemptAt || fallbackAccount?.lastRedeemAttemptAt || '',
+    accountStatus: normalizeAccountStatus(sheetAccount.accountStatus, fallbackAccount?.accountStatus || ''),
+    accountStatusDetails: normalizeAccountStatusDetails(sheetAccount.accountStatusDetails, fallbackAccount?.accountStatusDetails || ''),
     createdAt: sheetAccount.createdAt || fallbackAccount?.createdAt || '',
     updatedAt: sheetAccount.updatedAt || fallbackAccount?.updatedAt || sheetAccount.lastLoginAt || fallbackAccount?.lastLoginAt || '',
     lastLoginAt: sheetAccount.lastLoginAt || fallbackAccount?.lastLoginAt || fallbackAccount?.updatedAt || '',
@@ -178,6 +221,11 @@ async function migrateMissingSessionsFromLegacySheet(data) {
       }
 
       account.sessionStateEnc = legacy.sessionStateEnc;
+      account.connectedAt = account.connectedAt || legacy.createdAt;
+      account.lastSessionSaveAt = account.lastSessionSaveAt || legacy.updatedAt || legacy.lastLoginAt;
+      account.lastRedeemAttemptAt = account.lastRedeemAttemptAt || legacy.lastRedeemAttemptAt || '';
+      account.accountStatus = normalizeAccountStatus(account.accountStatus, legacy.accountStatus || '');
+      account.accountStatusDetails = normalizeAccountStatusDetails(account.accountStatusDetails, legacy.accountStatusDetails || '');
       account.createdAt = account.createdAt || legacy.createdAt;
       account.updatedAt = account.updatedAt || legacy.updatedAt;
       account.lastLoginAt = account.lastLoginAt || legacy.lastLoginAt;
@@ -203,6 +251,106 @@ async function writeFallbackAccountsFile(data) {
   await writeFile(files.redeemerAccounts, JSON.stringify(data, null, 2), 'utf8');
 }
 
+function getAccountsLockPath() {
+  return `${files.redeemerAccounts}.lock`;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function acquireAccountsLock() {
+  const startedAt = Date.now();
+  const lockPath = getAccountsLockPath();
+
+  while (true) {
+    try {
+      await mkdir(lockPath);
+      return;
+    } catch (error) {
+      if (error.code !== 'EEXIST') {
+        throw error;
+      }
+
+      if ((Date.now() - startedAt) >= ACCOUNT_LOCK_TIMEOUT_MS) {
+        throw new Error(`Timed out waiting for redeemer account lock: ${lockPath}`);
+      }
+
+      await sleep(ACCOUNT_LOCK_RETRY_MS);
+    }
+  }
+}
+
+async function releaseAccountsLock() {
+  await rm(getAccountsLockPath(), { recursive: true, force: true }).catch(() => {});
+}
+
+function toTimeMs(value) {
+  const parsed = Date.parse(String(value || '').trim());
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function pickLatestTimeValue(currentValue, incomingValue) {
+  if (!incomingValue) {
+    return currentValue || '';
+  }
+
+  if (!currentValue) {
+    return incomingValue || '';
+  }
+
+  return toTimeMs(incomingValue) >= toTimeMs(currentValue)
+    ? incomingValue
+    : currentValue;
+}
+
+function mergeAccountRecord(current, updates) {
+  return {
+    ...current,
+    ...updates,
+    connectedAt: pickLatestTimeValue(current?.connectedAt || current?.createdAt || '', updates?.connectedAt || ''),
+    lastSessionSaveAt: pickLatestTimeValue(current?.lastSessionSaveAt || current?.lastLoginAt || current?.updatedAt || '', updates?.lastSessionSaveAt || ''),
+    lastRedeemAttemptAt: pickLatestTimeValue(current?.lastRedeemAttemptAt || '', updates?.lastRedeemAttemptAt || ''),
+    updatedAt: pickLatestTimeValue(current?.updatedAt || '', updates?.updatedAt || nowIso()),
+    createdAt: current?.createdAt || updates?.createdAt || '',
+    accountStatus: Object.prototype.hasOwnProperty.call(updates || {}, 'accountStatus')
+      ? normalizeAccountStatus(updates.accountStatus, current?.accountStatus || '')
+      : normalizeAccountStatus(current?.accountStatus || '', ''),
+    accountStatusDetails: Object.prototype.hasOwnProperty.call(updates || {}, 'accountStatusDetails')
+      ? normalizeAccountStatusDetailsValue(updates.accountStatusDetails)
+      : normalizeAccountStatusDetails(current?.accountStatusDetails || '', ''),
+  };
+}
+
+async function runRedeemerMutation(task) {
+  redeemerMutationQueue = redeemerMutationQueue.then(async () => {
+    await acquireAccountsLock();
+    try {
+      return await task();
+    } finally {
+      await releaseAccountsLock();
+    }
+  }, async () => {
+    await acquireAccountsLock();
+    try {
+      return await task();
+    } finally {
+      await releaseAccountsLock();
+    }
+  });
+  return redeemerMutationQueue;
+}
+
+async function persistAccountsWithBestEffort(data) {
+  await writeFallbackAccountsFile(data);
+
+  try {
+    await ReplaceRedeemerAccountsSheet(data.accounts);
+  } catch (error) {
+    logToFile(`[sheet-sync] Failed to sync redeemer_accounts: ${error.message}`, 'ERROR').catch(() => {});
+  }
+}
+
 export function buildSessionFilePath(accountId) {
   const normalizedAccountId = sanitizeAccountId(accountId);
   if (!normalizedAccountId) {
@@ -220,6 +368,11 @@ function mapSheetAccount(row) {
     label: row.label || row.id,
     games: Array.isArray(row.games) ? row.games : [],
     server: row.server || '',
+    connectedAt: row.connectedAt || row.createdAt || '',
+    lastSessionSaveAt: row.lastSessionSaveAt || row.lastLoginAt || row.updatedAt || '',
+    lastRedeemAttemptAt: row.lastRedeemAttemptAt || '',
+    accountStatus: normalizeAccountStatus(row.accountStatus, ''),
+    accountStatusDetails: normalizeAccountStatusDetails(row.accountStatusDetails, ''),
     createdAt: row.createdAt || '',
     updatedAt: row.updatedAt || '',
     lastLoginAt: row.lastLoginAt || '',
@@ -349,73 +502,78 @@ export async function upsertRedeemerAccount({
   games,
   server,
   storageState,
+  accountStatus,
 }) {
-  const normalizedAccountId = sanitizeAccountId(accountId);
-  if (!normalizedAccountId) {
-    throw new Error('Account ID is required.');
-  }
-
-  const existingAccounts = await listRedeemerAccounts();
-  const existing = existingAccounts.find((account) => account.id === normalizedAccountId);
-  const timestamp = nowIso();
-  const encryptedState = storageState ? encryptSessionState(storageState) : (existing?.sessionStateEnc || '');
-  let hoyoverseAccountName = existing?.hoyoverseAccountName || '';
-  let hoyoverseAccountId = existing?.hoyoverseAccountId || '';
-
-  if (storageState) {
-    try {
-      const profile = await resolveHoYoverseAccountProfile(storageState);
-      hoyoverseAccountName = profile.accountName || hoyoverseAccountName;
-      hoyoverseAccountId = profile.accountId || hoyoverseAccountId;
-    } catch {
-      // keep existing account name if profile resolution fails
+  return runRedeemerMutation(async () => {
+    const normalizedAccountId = sanitizeAccountId(accountId);
+    if (!normalizedAccountId) {
+      throw new Error('Account ID is required.');
     }
-  }
 
-  const incomingLabel = String(label || '').trim();
-  const existingLabel = String(existing?.label || '').trim();
-  const resolvedLabel = existingLabel || incomingLabel || normalizedAccountId;
-
-  const accountEntry = {
-    id: normalizedAccountId,
-    ownerUserId: ownerUserId || existing?.ownerUserId || '',
-    ownerUserTag: ownerUserTag || existing?.ownerUserTag || '',
-    label: resolvedLabel,
-    games: Array.isArray(games) && games.length > 0 ? mergeGames(existing?.games, games) : (existing?.games || []),
-    server: server || existing?.server || '',
-    hoyoverseAccountName,
-    hoyoverseAccountId,
-    sessionStateEnc: encryptedState,
-    createdAt: existing?.createdAt || timestamp,
-    updatedAt: timestamp,
-    lastLoginAt: timestamp,
-  };
-
-  try {
     const fallback = await hydrateAccountsFromSheetIfNeeded(await readFallbackAccountsFile());
+    const existing = fallback.accounts.find((account) => account.id === normalizedAccountId);
+    const timestamp = nowIso();
+    const encryptedState = storageState ? encryptSessionState(storageState) : (existing?.sessionStateEnc || '');
+    let hoyoverseAccountName = existing?.hoyoverseAccountName || '';
+    let hoyoverseAccountId = existing?.hoyoverseAccountId || '';
+
+    if (storageState) {
+      try {
+        const profile = await resolveHoYoverseAccountProfile(storageState);
+        hoyoverseAccountName = profile.accountName || hoyoverseAccountName;
+        hoyoverseAccountId = profile.accountId || hoyoverseAccountId;
+      } catch {
+        // keep existing account name if profile resolution fails
+      }
+    }
+
+    const incomingLabel = String(label || '').trim();
+    const existingLabel = String(existing?.label || '').trim();
+    const resolvedLabel = existingLabel || incomingLabel || normalizedAccountId;
+
+    const baseEntry = {
+      id: normalizedAccountId,
+      ownerUserId: ownerUserId || existing?.ownerUserId || '',
+      ownerUserTag: ownerUserTag || existing?.ownerUserTag || '',
+      label: resolvedLabel,
+      games: Array.isArray(games) && games.length > 0 ? mergeGames(existing?.games, games) : (existing?.games || []),
+      server: server || existing?.server || '',
+      hoyoverseAccountName,
+      hoyoverseAccountId,
+      sessionStateEnc: encryptedState,
+      connectedAt: storageState ? timestamp : (existing?.connectedAt || existing?.createdAt || ''),
+      lastSessionSaveAt: storageState ? timestamp : (existing?.lastSessionSaveAt || existing?.lastLoginAt || existing?.updatedAt || ''),
+      lastRedeemAttemptAt: existing?.lastRedeemAttemptAt || '',
+      accountStatus: normalizeAccountStatus(accountStatus, storageState ? 'working' : (existing?.accountStatus || '')),
+      accountStatusDetails: storageState
+        ? ''
+        : normalizeAccountStatusDetails(existing?.accountStatusDetails || '', ''),
+      createdAt: storageState ? (existing?.createdAt || timestamp) : (existing?.createdAt || timestamp),
+      updatedAt: timestamp,
+      lastLoginAt: storageState ? timestamp : (existing?.lastLoginAt || existing?.updatedAt || ''),
+    };
+
     const replacementTarget = findReplacementTarget(fallback.accounts, {
       accountId: normalizedAccountId,
-      ownerUserId: accountEntry.ownerUserId,
-      server: accountEntry.server,
-      games: accountEntry.games,
-      hoyoverseAccountName: accountEntry.hoyoverseAccountName,
-      hoyoverseAccountId: accountEntry.hoyoverseAccountId,
+      ownerUserId: baseEntry.ownerUserId,
+      server: baseEntry.server,
+      games: baseEntry.games,
+      hoyoverseAccountName: baseEntry.hoyoverseAccountName,
+      hoyoverseAccountId: baseEntry.hoyoverseAccountId,
     });
     const effectiveAccountId = replacementTarget?.id || normalizedAccountId;
-    accountEntry.id = effectiveAccountId;
     const fallbackExisting = fallback.accounts.find((account) => account.id === effectiveAccountId);
-
-    if (replacementTarget) {
-      accountEntry.games = mergeGames(replacementTarget.games, accountEntry.games);
-    }
+    const currentAccount = fallbackExisting || replacementTarget || existing || null;
+    const mergedEntry = mergeAccountRecord(currentAccount || {}, {
+      ...baseEntry,
+      id: effectiveAccountId,
+      games: replacementTarget ? mergeGames(replacementTarget.games, baseEntry.games) : baseEntry.games,
+    });
 
     if (fallbackExisting) {
-      Object.assign(fallbackExisting, {
-        ...accountEntry,
-        games: mergeGames(fallbackExisting.games, accountEntry.games),
-      });
+      Object.assign(fallbackExisting, mergedEntry);
     } else {
-      fallback.accounts.push(accountEntry);
+      fallback.accounts.push(mergedEntry);
     }
 
     fallback.accounts = fallback.accounts.filter((account, index, items) => {
@@ -425,68 +583,99 @@ export async function upsertRedeemerAccount({
 
       return !(
         hasLinkedOwner(account)
-        && hasLinkedOwner(accountEntry)
-        && String(account?.ownerUserId || '').trim() === String(accountEntry.ownerUserId || '').trim()
-        && String(account?.server || '').trim().toLowerCase() === String(accountEntry.server || '').trim().toLowerCase()
-        && isSamePhysicalAccount(account, accountEntry)
+        && hasLinkedOwner(mergedEntry)
+        && String(account?.ownerUserId || '').trim() === String(mergedEntry.ownerUserId || '').trim()
+        && String(account?.server || '').trim().toLowerCase() === String(mergedEntry.server || '').trim().toLowerCase()
+        && isSamePhysicalAccount(account, mergedEntry)
       );
     });
 
-    await writeFallbackAccountsFile(fallback);
-    await ReplaceRedeemerAccountsSheet(fallback.accounts);
-  } catch {
-    // fallback cache failures should not break the main flow
-  }
-
-  return mapSheetAccount(accountEntry);
+    await persistAccountsWithBestEffort(fallback);
+    return mapSheetAccount(mergedEntry);
+  });
 }
 
 export async function removeRedeemerAccountsByPredicate(predicate) {
-  const fallback = await hydrateAccountsFromSheetIfNeeded(await readFallbackAccountsFile());
-  const beforeCount = fallback.accounts.length;
-  fallback.accounts = fallback.accounts.filter((account) => !predicate(mapSheetAccount(account)));
-  const removedCount = beforeCount - fallback.accounts.length;
+  return runRedeemerMutation(async () => {
+    const fallback = await hydrateAccountsFromSheetIfNeeded(await readFallbackAccountsFile());
+    const beforeCount = fallback.accounts.length;
+    fallback.accounts = fallback.accounts.filter((account) => !predicate(mapSheetAccount(account)));
+    const removedCount = beforeCount - fallback.accounts.length;
 
-  if (removedCount > 0) {
-    await writeFallbackAccountsFile(fallback);
-    await ReplaceRedeemerAccountsSheet(fallback.accounts);
-  }
+    if (removedCount > 0) {
+      await persistAccountsWithBestEffort(fallback);
+    }
 
-  return removedCount;
+    return removedCount;
+  });
 }
 
 export async function updateRedeemerAccountsByPredicate(predicate, updater) {
-  const fallback = await hydrateAccountsFromSheetIfNeeded(await readFallbackAccountsFile());
-  let changed = false;
+  return runRedeemerMutation(async () => {
+    const fallback = await hydrateAccountsFromSheetIfNeeded(await readFallbackAccountsFile());
+    let changed = false;
 
-  fallback.accounts = fallback.accounts.map((account) => {
-    const mappedAccount = mapSheetAccount(account);
-    if (!predicate(mappedAccount)) {
-      return account;
+    fallback.accounts = fallback.accounts.map((account) => {
+      const mappedAccount = mapSheetAccount(account);
+      if (!predicate(mappedAccount)) {
+        return account;
+      }
+
+      const updates = updater(mappedAccount);
+      if (!updates || typeof updates !== 'object') {
+        return account;
+      }
+
+      changed = true;
+      return mergeAccountRecord(account, updates);
+    });
+
+    if (changed) {
+      await persistAccountsWithBestEffort(fallback);
     }
 
-    const updates = updater(mappedAccount);
-    if (!updates || typeof updates !== 'object') {
-      return account;
-    }
-
-    changed = true;
-    const nextUpdatedAt = Object.prototype.hasOwnProperty.call(updates, 'updatedAt')
-      ? updates.updatedAt
-      : nowIso();
-    return {
-      ...account,
-      ...updates,
-      updatedAt: nextUpdatedAt,
-    };
+    return changed;
   });
+}
 
-  if (changed) {
-    await writeFallbackAccountsFile(fallback);
-    await ReplaceRedeemerAccountsSheet(fallback.accounts);
+export async function updateRedeemerAccountStatus(accountId, accountStatus, extraUpdates = {}) {
+  const normalizedAccountId = sanitizeAccountId(accountId);
+  if (!normalizedAccountId) {
+    return false;
   }
 
-  return changed;
+  const statusCode = typeof accountStatus === 'object' && accountStatus !== null
+    ? normalizeAccountStatus(accountStatus.status, '')
+    : normalizeAccountStatus(accountStatus, '');
+  const statusDetails = typeof accountStatus === 'object' && accountStatus !== null
+    ? normalizeAccountStatusDetailsValue(accountStatus.details)
+    : normalizeAccountStatusDetailsValue(extraUpdates.accountStatusDetails);
+
+  return updateRedeemerAccountsByPredicate(
+    (account) => account.id === normalizedAccountId,
+    (account) => ({
+      ...extraUpdates,
+      accountStatus: normalizeAccountStatus(statusCode, account.accountStatus || ''),
+      accountStatusDetails: Object.prototype.hasOwnProperty.call(extraUpdates, 'accountStatusDetails')
+        || typeof accountStatus === 'object'
+        ? statusDetails
+        : normalizeAccountStatusDetails(account.accountStatusDetails || '', ''),
+    }),
+  );
+}
+
+export async function markRedeemerAccountLastRedeemAttempt(accountId, attemptedAt = nowIso()) {
+  const normalizedAccountId = sanitizeAccountId(accountId);
+  if (!normalizedAccountId) {
+    return false;
+  }
+
+  return updateRedeemerAccountsByPredicate(
+    (account) => account.id === normalizedAccountId,
+    () => ({
+      lastRedeemAttemptAt: attemptedAt,
+    }),
+  );
 }
 
 export async function loadRedeemerAccount(accountId) {

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { loadRedeemerAccount } from './accountStore.js';
+import { loadRedeemerAccount, markRedeemerAccountLastRedeemAttempt } from './accountStore.js';
 
 const DEFAULT_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36';
 const DEFAULT_SDK_VERSION = '2.51.0';
@@ -246,6 +246,7 @@ function getPreferredRegions(config, server) {
 
 async function resolveRole({ config, cookieHeader, server, observedResponses, onStep }) {
   const candidateRegions = getPreferredRegions(config, server);
+  let lastFailure = null;
 
   for (const candidate of candidateRegions) {
     onStep(`Fetching game role for region ${candidate.region}`);
@@ -265,9 +266,23 @@ async function resolveRole({ config, cookieHeader, server, observedResponses, on
         region: candidate.region,
       };
     }
+
+    lastFailure = {
+      region: candidate.region,
+      retcode: roleResponse.json?.retcode ?? null,
+      message: roleResponse.json?.message || roleResponse.json?.msg || '',
+      classification: classifyCommonApiResult(
+        roleResponse.json?.message || roleResponse.json?.msg || '',
+        roleResponse.json?.retcode,
+      ),
+    };
   }
 
-  return null;
+  return {
+    role: null,
+    region: '',
+    failure: lastFailure,
+  };
 }
 
 export function extractCooldownSeconds(message) {
@@ -319,6 +334,41 @@ function classifyCommonApiResult(message, retcode) {
   return 'unknown';
 }
 
+function buildFailureResult({
+  classification,
+  stage,
+  retcode = null,
+  selectedServer = '',
+  submitUrl = '',
+  source = '',
+  url = '',
+  text = '',
+  observedResponses = [],
+  role = null,
+  loginVisible = false,
+  serverSelection = { changed: false, reason: '' },
+  sessionVerified = false,
+}) {
+  return {
+    ok: false,
+    loginVisible,
+    selectedServer,
+    serverSelection,
+    classification,
+    failureStage: stage,
+    retcode,
+    sessionVerified,
+    submitUrl,
+    result: {
+      source,
+      url,
+      text,
+    },
+    observedResponses: observedResponses.slice(-8),
+    role,
+  };
+}
+
 export function classifyGenshinApiResult(message, retcode) {
   return classifyCommonApiResult(message, retcode);
 }
@@ -339,6 +389,9 @@ export async function probeStorageStateForGame({
     return {
       ok: false,
       classification: 'not_authenticated',
+      failureStage: 'cookies',
+      retcode: null,
+      sessionVerified: false,
       role: null,
       result: {
         source: 'cookies',
@@ -384,6 +437,9 @@ export async function probeStorageStateForGame({
       return {
         ok: true,
         classification: 'role_resolved',
+        failureStage: '',
+        retcode: 0,
+        sessionVerified: true,
         role: resolvedRole.role,
         result: {
           source: 'role',
@@ -398,6 +454,9 @@ export async function probeStorageStateForGame({
     return {
       ok: false,
       classification: verifyClassification,
+      failureStage: 'verifyCookieToken',
+      retcode: verifyRetcode ?? null,
+      sessionVerified: false,
       role: null,
       result: {
         source: 'verifyCookieToken',
@@ -418,10 +477,13 @@ export async function probeStorageStateForGame({
   return {
     ok: Boolean(resolvedRole?.role),
     classification: resolvedRole?.role ? 'verified' : 'character_required',
+    failureStage: resolvedRole?.role ? '' : 'role_lookup',
+    retcode: resolvedRole?.role ? 0 : (resolvedRole?.failure?.retcode ?? null),
+    sessionVerified: true,
     role: resolvedRole?.role || null,
     result: {
-      source: resolvedRole?.role ? 'role' : 'character_required',
-      text: resolvedRole?.role ? 'Role lookup succeeded.' : 'Select character',
+      source: resolvedRole?.role ? 'role' : 'role_lookup',
+      text: resolvedRole?.role ? 'Role lookup succeeded.' : (resolvedRole?.failure?.message || 'Select character'),
     },
     observedResponses: observedResponses.slice(-8),
   };
@@ -443,6 +505,8 @@ async function redeemCodeDirect({
   if (!account?.storageState) {
     throw new Error(`Stored session for account "${accountId}" was not found.`);
   }
+
+  await markRedeemerAccountLastRedeemAttempt(accountId).catch(() => {});
 
   const cookieHeader = buildCookieHeader(account.storageState);
   if (!cookieHeader) {
@@ -490,21 +554,20 @@ async function redeemCodeDirect({
 
   if (verifyRetcode !== 0 && !skipVerifyFailure) {
     const classification = verifyClassification;
-    return {
-      ok: false,
-      loginVisible: classification === 'not_authenticated',
-      selectedServer,
-      serverSelection: { changed: false, reason: 'not_authenticated' },
+    return buildFailureResult({
       classification,
-      submitUrl: '',
-      result: {
-        source: 'verifyCookieToken',
-        url: config.verifyUrl,
-        text: verifyMessage,
-      },
-      observedResponses: observedResponses.slice(-8),
+      stage: 'verifyCookieToken',
+      retcode: verifyRetcode ?? null,
+      selectedServer,
+      source: 'verifyCookieToken',
+      url: config.verifyUrl,
+      text: verifyMessage,
+      observedResponses,
       role: null,
-    };
+      loginVisible: classification === 'not_authenticated',
+      serverSelection: { changed: false, reason: 'not_authenticated' },
+      sessionVerified: false,
+    });
   }
 
   const resolvedRole = await resolveRole({
@@ -516,21 +579,20 @@ async function redeemCodeDirect({
   });
 
   if (!resolvedRole?.role) {
-    return {
-      ok: false,
-      loginVisible: false,
+    return buildFailureResult({
+      classification: resolvedRole?.failure?.classification || 'character_required',
+      stage: 'role_lookup',
+      retcode: resolvedRole?.failure?.retcode ?? null,
       selectedServer,
-      serverSelection: { changed: false, reason: 'character_required' },
-      classification: 'character_required',
-      submitUrl: '',
-      result: {
-        source: 'role',
-        url: '',
-        text: 'Select character',
-      },
-      observedResponses: observedResponses.slice(-8),
+      source: 'role',
+      url: '',
+      text: resolvedRole?.failure?.message || 'Select character',
+      observedResponses,
       role: null,
-    };
+      loginVisible: false,
+      serverSelection: { changed: false, reason: 'character_required' },
+      sessionVerified: true,
+    });
   }
 
   const uid = resolvedRole.role.game_uid || resolvedRole.role.gameUid || '';
@@ -565,6 +627,9 @@ async function redeemCodeDirect({
       reason: 'server_resolved',
     },
     classification,
+    failureStage: classification === 'not_authenticated' ? 'redeem' : '',
+    retcode: redeemRetcode ?? null,
+    sessionVerified: true,
     submitUrl: redeemRequest.submitUrl || redeemRequest.url,
     result: {
       source: redeemRequest.url.includes('webExchangeCdkeyRisk') ? 'webExchangeCdkeyRisk' : 'webExchangeCdkey',

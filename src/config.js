@@ -40,6 +40,13 @@ const parsePositiveIntEnv = (value, fallback) => {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 };
 
+const parseCsvEnv = (value) => (
+  String(value || '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+);
+
 export const files = {
   logsRootDir: resolveFromRoot('storage', 'logs'),
   botLog: resolveEnvPath(process.env.BOT_LOG_FILE, resolveFromRoot('bot.log')),
@@ -79,6 +86,10 @@ export const botConfig = {
 export const redeemerConfig = {
   defaultGame: process.env.REDEEMER_DEFAULT_GAME || 'genshin',
   encryptionKey: process.env.REDEEMER_ENCRYPTION_KEY || '',
+};
+
+export const notificationConfig = {
+  adminDmUserIds: parseCsvEnv(process.env.ADMIN_DM_USER_IDS),
 };
 
 export const logViewerConfig = {

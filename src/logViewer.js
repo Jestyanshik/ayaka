@@ -320,6 +320,20 @@ function buildViewerHtml(basePath, {
       padding: 10px 12px;
       font: inherit;
     }
+    .action-btn {
+      background: linear-gradient(135deg, #3b82f6, #2563eb);
+      color: #fff;
+      border: 0;
+      border-radius: 12px;
+      padding: 10px 14px;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .action-btn.secondary {
+      background: #202735;
+      border: 1px solid var(--border);
+    }
     .log-panel {
       padding: 12px;
       min-height: 70vh;
@@ -453,6 +467,13 @@ function buildViewerHtml(basePath, {
         <input id="search-query" type="search" placeholder="Поиск по логам...">
       </div>
     </section>
+    <section class="toolbar">
+      <div class="controls">
+        <button id="refresh-btn" class="action-btn" type="button">Refresh</button>
+        <button id="today-btn" class="action-btn secondary" type="button">Today</button>
+        <button id="live-btn" class="action-btn secondary" type="button">Live</button>
+      </div>
+    </section>
     <section class="log-panel">
       <div id="log">${initialLogHtml}</div>
     </section>
@@ -467,6 +488,9 @@ function buildViewerHtml(basePath, {
     const streamFilterSelect = document.getElementById('stream-filter');
     const dateFilterSelect = document.getElementById('date-filter');
     const searchQueryInput = document.getElementById('search-query');
+    const refreshButton = document.getElementById('refresh-btn');
+    const todayButton = document.getElementById('today-btn');
+    const liveButton = document.getElementById('live-btn');
     const dot = document.getElementById('dot');
     const statusText = document.getElementById('status-text');
     const currentDayKey = ${serializeForScript(currentDayKey)};
@@ -744,7 +768,7 @@ function buildViewerHtml(basePath, {
         '<pre class="msg"></pre>';
       const msgNode = node.querySelector('.msg');
       msgNode.textContent = message;
-      if (message.includes('\n')) {
+      if (message.includes('\\n')) {
         msgNode.classList.add('stack');
       }
       return node;
@@ -824,6 +848,18 @@ function buildViewerHtml(basePath, {
       paintEntries();
     }
 
+    async function refreshViewer({ forceLive = false } = {}) {
+      await loadEntries({ mode: 'all' });
+      if (forceLive || shouldUseLiveStream()) {
+        startLiveStream();
+        return;
+      }
+
+      closeLiveStream();
+      stopPolling();
+      setStatus('archive log day loaded', false);
+    }
+
     function appendEntry(entry) {
       if (!entry || typeof entry !== 'object') {
         return;
@@ -885,7 +921,7 @@ function buildViewerHtml(basePath, {
 
       const stream = streamFilterSelect.value === 'ALL' ? 'all' : streamFilterSelect.value;
       if (stream === 'pm2') {
-        startPolling('РѕР±РЅРѕРІР»СЏСЋ PM2 Р»РѕРіРё');
+        startPolling('обновляю PM2 логи');
         return;
       }
 
@@ -895,17 +931,17 @@ function buildViewerHtml(basePath, {
       }
 
       liveStream = new EventSource('${streamApi}?' + query.toString());
-      setStatus('Р¶РёРІРѕРµ РѕР±РЅРѕРІР»РµРЅРёРµ Р»РѕРіРѕРІ', true);
+      setStatus('живое обновление логов', true);
 
       liveStream.addEventListener('ready', () => {
-        setStatus('Р¶РёРІРѕРµ РѕР±РЅРѕРІР»РµРЅРёРµ Р»РѕРіРѕРІ', true);
+        setStatus('живое обновление логов', true);
       });
 
       liveStream.onmessage = (event) => {
         try {
           const entry = JSON.parse(event.data || '{}');
           appendEntry(entry);
-          setStatus('Р¶РёРІРѕРµ РѕР±РЅРѕРІР»РµРЅРёРµ Р»РѕРіРѕРІ', true);
+          setStatus('живое обновление логов', true);
         } catch {
           setStatus('viewer stream parse error', false);
         }
@@ -1004,6 +1040,27 @@ function buildViewerHtml(basePath, {
       const message = reason?.message || String(reason || 'Unknown promise rejection');
       setStatus('viewer error', false);
       showViewerMessage('Viewer error: ' + message);
+    });
+
+    refreshButton?.addEventListener('click', () => {
+      refreshViewer().catch((error) => {
+        setStatus(error.message, false);
+        showViewerMessage(error.message);
+      });
+    });
+
+    todayButton?.addEventListener('click', () => {
+      const hasCurrentDay = Array.from(dateFilterSelect.options).some((option) => option.value === currentDayKey);
+      dateFilterSelect.value = hasCurrentDay ? currentDayKey : 'ALL';
+    });
+
+    liveButton?.addEventListener('click', () => {
+      const hasCurrentDay = Array.from(dateFilterSelect.options).some((option) => option.value === currentDayKey);
+      dateFilterSelect.value = hasCurrentDay ? currentDayKey : 'ALL';
+      refreshViewer({ forceLive: true }).catch((error) => {
+        setStatus(error.message, false);
+        showViewerMessage(error.message);
+      });
     });
 
     startControlSync();

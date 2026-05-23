@@ -7,7 +7,9 @@ import { botConfig } from './config.js';
 import { autoRedeemPendingCodes, prepareRowsForPublicationByGame, validateCodeWithPrimaryAccount } from './redeemer/autoRedeem.js';
 import { listSubscriberRows, updateSubscriberDeliveryStatuses } from './subscribers.js';
 import { getGameDefinition, getGameLabel } from './gameCatalog.js';
+import { commitProcessedCode, releaseProcessedCodeReservation, reserveProcessedCode } from './dedupeStore.js';
 import { DeleteCodeRowsGI, DeleteCodeRowsHSR, DeleteCodeRowsZZZ } from './database.js';
+import { normalizeCodeValue } from './codeIdentity.js';
 
 const RECENT_POST_TTL_MS = 24 * 60 * 60 * 1000;
 const recentPostedCodesByGame = new Map();
@@ -176,6 +178,35 @@ function rememberRecentlyPostedRows(rows, gameType) {
   saveRecentPostedCodesToDisk();
 }
 
+async function reserveRowsForPublishing(rows, gameType, logToFile = () => {}) {
+  const reservedRows = [];
+
+  for (const row of rows) {
+    const reservation = await reserveProcessedCode({
+      code: row.code,
+      game: gameType,
+      originalCode: row.code,
+      sourceMessageId: row.source || '',
+    });
+
+    if (reservation.duplicate) {
+      const entry = reservation.entry || {};
+      logToFile(
+        `Skipped duplicate code: code=${row.code} normalizedCode=${reservation.normalizedCode} game=${gameType} reason=duplicate firstSeenAt=${entry.firstSeenAt || 'unknown'} sourceMessageId=${entry.sourceMessageId || ''}`,
+      );
+      continue;
+    }
+
+    reservedRows.push({
+      ...row,
+      normalizedCode: reservation.normalizedCode,
+      dedupeReservationId: reservation.reservationId,
+    });
+  }
+
+  return reservedRows;
+}
+
 export function getGameChannelId(game) {
   return getGameDefinition(game).channelId;
 }
@@ -238,11 +269,11 @@ async function publishRowsToTargets(
     markSentFn = null,
   } = {},
 ) {
-  const rowsToPublish = claimRowsForPosting(
+  const rowsToPublish = await reserveRowsForPublishing(claimRowsForPosting(
     filterRecentlyPostedRows(rows, gameType, logToFile),
     gameType,
     logToFile,
-  );
+  ), gameType, logToFile);
   const rowChunks = chunkArray(rowsToPublish, botConfig.maxCodesPerMessage);
   const postedRows = [];
 
@@ -264,11 +295,21 @@ async function publishRowsToTargets(
 
         try {
           await sendComponentMessage(channel, messageData);
+          await Promise.all(rowChunk.map((row) => commitProcessedCode({
+            game: gameType,
+            normalizedCode: row.normalizedCode || row.code,
+            reservationId: row.dedupeReservationId,
+          })));
           rememberRecentlyPostedRows(rowChunk, gameType);
           logToFile(
             `Posted ${getGameLabel(gameType)} code chunk to channel ${channelId}: ${chunkCodes}`,
           );
         } catch (error) {
+          await Promise.all(rowChunk.map((row) => releaseProcessedCodeReservation({
+            game: gameType,
+            normalizedCode: row.normalizedCode || row.code,
+            reservationId: row.dedupeReservationId,
+          }).catch(() => false)));
           logToFile(
             `Failed to post ${getGameLabel(gameType)} code chunk to channel ${channelId}: ${chunkCodes} | ${error.message}`,
             'ERROR',
@@ -285,10 +326,9 @@ async function publishRowsToTargets(
           );
         } catch (error) {
           logToFile(
-            `Failed to mark ${getGameLabel(gameType)} code chunk as sent after Discord post: ${rowChunk.map((row) => row.code).join(', ')} | ${error.message}`,
+            `[sheet-sync] Failed to mark ${getGameLabel(gameType)} code chunk as sent after Discord post: ${rowChunk.map((row) => row.code).join(', ')} | ${error.message}`,
             'ERROR',
           );
-          throw error;
         }
       }
 
@@ -301,6 +341,12 @@ async function publishRowsToTargets(
       }
     }
   } finally {
+    const unpostedRows = rowsToPublish.filter((row) => !postedRows.some((postedRow) => postedRow.rowNumber === row.rowNumber && postedRow.code === row.code));
+    await Promise.all(unpostedRows.map((row) => releaseProcessedCodeReservation({
+      game: gameType,
+      normalizedCode: row.normalizedCode || row.code,
+      reservationId: row.dedupeReservationId,
+    }).catch(() => false)));
     releaseRowsForPosting(rowsToPublish, gameType);
   }
 
@@ -387,10 +433,15 @@ export async function publishCodeSubmission(
   const importedCodes = await importFn(payload, {
     source: submission.source || buildUserSource(submission.submitterUsername || submission.submitterTag || submission.submitterId),
   });
+  const submittedCodes = new Set(
+    submission.codes
+      .map((code) => normalizeCodeValue(code.Code))
+      .filter(Boolean),
+  );
 
   const pendingRows = await getPendingFn();
   const matchedRows = pendingRows.filter((row) => (
-    submission.codes.some((code) => code.Code === row.code)
+    submittedCodes.has(normalizeCodeValue(row.code))
   ));
 
   if (matchedRows.length === 0) {
@@ -407,7 +458,11 @@ export async function publishCodeSubmission(
   } = await prepareRowsForPublication(submission.game, matchedRows, promoLogToFile);
 
   if (rowNumbersToDelete.length > 0) {
-    await deleteCodesFn(rowNumbersToDelete);
+    try {
+      await deleteCodesFn(rowNumbersToDelete);
+    } catch (error) {
+      promoLogToFile(`[sheet-sync] Failed to delete invalid ${getGameLabel(submission.game)} code rows: ${error.message}`, 'ERROR');
+    }
   }
 
   let postedRows = [];
@@ -466,7 +521,11 @@ export async function processGameCodes(
     );
 
     if (rowNumbersToDelete.length > 0) {
-      await deleteCodesFn(rowNumbersToDelete);
+      try {
+        await deleteCodesFn(rowNumbersToDelete);
+      } catch (error) {
+        promoLogToFile(`[sheet-sync] Failed to delete invalid ${getGameLabel(gameType)} code rows: ${error.message}`, 'ERROR');
+      }
     }
 
     if (rowsToPost.length > 0) {
@@ -490,20 +549,33 @@ export async function validateManualSubmissionCodes(game, codes, logToFile = () 
   const rejectedCodes = [];
 
   for (const code of codes) {
+    const normalizedCode = normalizeCodeValue(code.Code);
+    if (!normalizedCode) {
+      rejectedCodes.push({
+        code: code.Code,
+        classification: 'invalid',
+        text: 'Code is empty after normalization.',
+      });
+      continue;
+    }
+
     try {
-      const validation = await validateCodeWithPrimaryAccount(game, code.Code, logToFile);
+      const validation = await validateCodeWithPrimaryAccount(game, normalizedCode, logToFile);
       if (validation.isLive) {
-        acceptedCodes.push(code);
+        acceptedCodes.push({
+          ...code,
+          Code: normalizedCode,
+        });
       } else {
         rejectedCodes.push({
-          code: code.Code,
+          code: normalizedCode,
           classification: validation.classification,
           text: validation.text,
         });
       }
     } catch (error) {
       rejectedCodes.push({
-        code: code.Code,
+        code: normalizedCode,
         classification: 'error',
         text: error.message,
       });

@@ -1798,6 +1798,7 @@ export function registerRedeemConnectRoutes(app) {
         games: request.games,
         server: request.server,
         storageState,
+        accountStatus: 'working',
       });
       setFinalizeProgress(req.params.token, {
         percent: 70,

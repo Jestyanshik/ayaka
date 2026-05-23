@@ -1,4 +1,5 @@
 import * as CONSTS from './consts.js';
+import { normalizeCodeValue } from './codeIdentity.js';
 
 const MANUAL_CODE_LIMIT = 25;
 const MANUAL_CODE_MIN_LENGTH = 5;
@@ -32,10 +33,7 @@ export function parseCodesFromString(rawCodes) {
 }
 
 export function normalizePromoCode(code) {
-  return String(code || '')
-    .replace(/[\u200B-\u200D\uFEFF\u00A0]/gu, '')
-    .trim()
-    .toUpperCase();
+  return normalizeCodeValue(code);
 }
 
 export function validatePromoCodes(codes) {

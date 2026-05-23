@@ -14,6 +14,7 @@ import {
 } from '../database.js';
 import { listSubscriberRows } from '../subscribers.js';
 import { listRedeemerAccounts } from './accountStore.js';
+import { markRedeemerAccountIssue, markRedeemerAccountWorking } from './accountStatus.js';
 import {
   extractCooldownSeconds,
   redeemGenshinCodeDirect,
@@ -128,6 +129,44 @@ function isLiveCodeClassification(classification) {
 
 function shouldRetryWithAnotherValidationAccount(classification) {
   return normalizeStatus(classification) === 'not_authenticated';
+}
+
+async function runSheetSyncSafely(label, task, logToFile = () => {}) {
+  try {
+    return await task();
+  } catch (error) {
+    logToFile(`[sheet-sync] ${label} failed: ${error.message}`, 'ERROR');
+    return null;
+  }
+}
+
+async function syncRedeemerAccountHealth(account, gameKey, result, logToFile = () => {}) {
+  if (!account?.id || !result || typeof result !== 'object') {
+    return;
+  }
+
+  if (normalizeStatus(result.classification) !== 'not_authenticated' || result.retcode !== -100) {
+    if (result.sessionVerified) {
+      const changed = await markRedeemerAccountWorking(account.id, {
+        currentStatus: account.accountStatus || '',
+      });
+      if (changed) {
+        account.accountStatus = 'working';
+        account.accountStatusDetails = '';
+      }
+    }
+    return;
+  }
+
+  await markRedeemerAccountIssue({
+    account,
+    gameKey,
+    kind: 'not_authenticated',
+    stage: result.failureStage || 'verifyCookieToken',
+    retcode: result.retcode,
+    message: result.result?.text || '',
+    logToFile,
+  });
 }
 
 function sleep(ms) {
@@ -404,6 +443,7 @@ async function findValidationAttempt({
       logToFile(
         `${resultPrefix}: code=${code} account=${account.id} classification=${result.classification} text=${result.result?.text || '(empty)'}`,
       );
+      await syncRedeemerAccountHealth(account, getGameKey(gameType), result, logToFile);
 
       if (!fallbackAttempt) {
         fallbackAttempt = attempt;
@@ -542,6 +582,7 @@ async function processGenshinRows(rows, logToFile = () => {}) {
           classification: redeemResult.classification,
           text: redeemResult.result?.text || '',
         });
+        await syncRedeemerAccountHealth(account, 'genshin', redeemResult, logToFile);
         logToFile(`Auto-redeem result: code=${row.code} account=${account.id} classification=${redeemResult.classification} text=${redeemResult.result?.text || '(empty)'}`);
       } catch (error) {
         redeemResults.push({
@@ -572,7 +613,7 @@ async function processGenshinRows(rows, logToFile = () => {}) {
   }
 
   if (validationUpdates.length > 0) {
-    await UpdateCodeValidationGI(validationUpdates);
+    await runSheetSyncSafely('Update Genshin validation rows', () => UpdateCodeValidationGI(validationUpdates), logToFile);
   }
 }
 
@@ -729,6 +770,7 @@ export async function prepareGenshinRowsForPublication(rows, logToFile = () => {
           logToFile,
         });
 
+        await syncRedeemerAccountHealth(account, 'genshin', redeemResult, logToFile);
         logToFile(`Auto-redeem result: code=${row.code} account=${account.id} classification=${redeemResult.classification} text=${redeemResult.result?.text || '(empty)'}`);
       } catch (error) {
         logToFile(`Auto-redeem failed: code=${row.code} account=${account.id} error=${error.message}`, 'ERROR');
@@ -745,7 +787,7 @@ export async function prepareGenshinRowsForPublication(rows, logToFile = () => {
   }
 
   if (validationUpdates.length > 0) {
-    await UpdateCodeValidationGI(validationUpdates);
+    await runSheetSyncSafely('Update Genshin validation rows', () => UpdateCodeValidationGI(validationUpdates), logToFile);
   }
 
   return {
@@ -833,6 +875,7 @@ async function prepareDirectRowsForPublication(gameType, rows, logToFile = () =>
           logToFile,
         });
 
+        await syncRedeemerAccountHealth(account, gameKey, redeemResult, logToFile);
         logToFile(`Auto-redeem result: code=${row.code} account=${account.id} classification=${redeemResult.classification} text=${redeemResult.result?.text || '(empty)'}`);
       } catch (error) {
         logToFile(`Auto-redeem failed: code=${row.code} account=${account.id} error=${error.message}`, 'ERROR');
@@ -850,7 +893,7 @@ async function prepareDirectRowsForPublication(gameType, rows, logToFile = () =>
 
   const { updateRows } = getGameValidationReadModel(gameType);
   if (validationUpdates.length > 0) {
-    await updateRows(validationUpdates);
+    await runSheetSyncSafely(`Update ${gameKey.toUpperCase()} validation rows`, () => updateRows(validationUpdates), logToFile);
   }
 
   return {
@@ -1119,7 +1162,7 @@ export async function revalidateActiveGenshinCodes(logToFile = () => {}) {
   }
 
   if (updates.length > 0) {
-    await UpdateCodeValidationGI(updates);
+    await runSheetSyncSafely('Update daily Genshin revalidation rows', () => UpdateCodeValidationGI(updates), logToFile);
   }
 }
 
@@ -1173,7 +1216,7 @@ async function revalidateActiveCodesForGame(gameType, logToFile = () => {}) {
   }
 
   if (updates.length > 0) {
-    await updateRows(updates);
+    await runSheetSyncSafely(`Update daily ${label} revalidation rows`, () => updateRows(updates), logToFile);
   }
 }
 

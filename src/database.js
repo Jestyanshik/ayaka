@@ -3,6 +3,8 @@ import path from 'node:path';
 import { google } from 'googleapis';
 import { EMBED_LIMIT } from './consts.js';
 import { files, googleSheetsConfig } from './config.js';
+import { logToFile } from './logger.js';
+import { normalizeCodeValue } from './codeIdentity.js';
 import { getRedeemGame } from './redeemer/constants.js';
 
 const SHEET_NAMES = {
@@ -36,6 +38,9 @@ const SHEET_HEADERS = {
     'Encrypted session',
     'Connected at',
     'Last session save',
+    'Last redeem attempt',
+    'Status',
+    'Status details',
   ]],
 };
 
@@ -52,6 +57,7 @@ const GOOGLE_RETRYABLE_ERROR_CODES = new Set([
   'EAI_AGAIN',
   'ENOTFOUND',
 ]);
+const GOOGLE_REQUEST_TIMEOUT_MS = 20_000;
 const PROMO_CODE_PATTERN = /^[A-Z0-9]{5,20}$/u;
 const BLOCKED_CODE_SUBSTRINGS = [
   'FUCK',
@@ -88,10 +94,7 @@ function parsePromoCodes(data) {
 }
 
 function normalizePromoCodeToken(value) {
-  const normalized = String(value || '')
-    .replace(/[\u200B-\u200D\uFEFF\u00A0]/gu, '')
-    .trim()
-    .toUpperCase();
+  const normalized = normalizeCodeValue(value);
 
   if (!normalized) {
     return '';
@@ -280,9 +283,11 @@ function sleep(ms) {
 function shouldRetryGoogleRequest(error) {
   const status = error?.code ?? error?.status ?? error?.response?.status;
   const errorCode = error?.cause?.code ?? error?.error?.code ?? error?.errno;
+  const message = String(error?.message || '').toLowerCase();
 
   return GOOGLE_RETRYABLE_STATUS_CODES.has(status)
-    || GOOGLE_RETRYABLE_ERROR_CODES.has(errorCode);
+    || GOOGLE_RETRYABLE_ERROR_CODES.has(errorCode)
+    || message.includes('timed out');
 }
 
 async function runGoogleRequest(request, { retries = 4, label = 'Google API request' } = {}) {
@@ -290,16 +295,27 @@ async function runGoogleRequest(request, { retries = 4, label = 'Google API requ
 
   while (true) {
     try {
-      return await request();
+      return await Promise.race([
+        request(),
+        new Promise((_, reject) => {
+          setTimeout(() => {
+            const timeoutError = new Error(`${label} timed out after ${GOOGLE_REQUEST_TIMEOUT_MS}ms.`);
+            timeoutError.code = 'ETIMEDOUT';
+            reject(timeoutError);
+          }, GOOGLE_REQUEST_TIMEOUT_MS);
+        }),
+      ]);
     } catch (error) {
       if (attempt >= retries || !shouldRetryGoogleRequest(error)) {
+        logToFile(`[sheet-sync] ${label} failed permanently: ${error.message}`, 'ERROR').catch(() => {});
         throw error;
       }
 
-      const delayMs = Math.min(1500 * (2 ** attempt), 10_000);
+      const delayMs = Math.min(1500 * (2 ** attempt), 10_000) + Math.floor(Math.random() * 350);
       console.warn(
         `${label} failed (attempt ${attempt + 1}/${retries + 1}). Retrying in ${delayMs}ms...`,
       );
+      logToFile(`[sheet-sync] ${label} failed (attempt ${attempt + 1}/${retries + 1}): ${error.message}. Retrying in ${delayMs}ms.`, 'WARN').catch(() => {});
       await sleep(delayMs);
       attempt += 1;
     }
@@ -1782,7 +1798,7 @@ async function getRedeemerAccountRows() {
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${SHEET_NAMES.RedeemerAccounts}!A2:J`,
+      range: `${SHEET_NAMES.RedeemerAccounts}!A2:K`,
     }),
     { label: 'Read redeemer account rows' },
   ).catch(() => ({ data: {} }));
@@ -1808,6 +1824,9 @@ async function getRedeemerAccountRows() {
         addedAt: row[6]?.trim() || '',
         updatedAt: row[7]?.trim() || '',
         lastLoginAt: row[7]?.trim() || '',
+        lastRedeemAttemptAt: row[8]?.trim() || '',
+        accountStatus: row[9]?.trim() || '',
+        accountStatusDetails: row[10]?.trim() || '',
       };
     }
 
@@ -1828,6 +1847,9 @@ async function getRedeemerAccountRows() {
         addedAt: row[7]?.trim() || row[6]?.trim() || '',
         updatedAt: hasLegacyUpdatedAtColumn ? row[8]?.trim() || '' : lastLoginAt,
         lastLoginAt,
+        lastRedeemAttemptAt: row[10]?.trim() || '',
+        accountStatus: row[11]?.trim() || '',
+        accountStatusDetails: row[12]?.trim() || '',
       };
     }
 
@@ -1843,6 +1865,9 @@ async function getRedeemerAccountRows() {
       addedAt: row[6]?.trim() || '',
       updatedAt: '',
       lastLoginAt: row[7]?.trim() || '',
+      lastRedeemAttemptAt: row[8]?.trim() || '',
+      accountStatus: row[9]?.trim() || '',
+      accountStatusDetails: row[10]?.trim() || '',
     };
   }).filter((row) => row.discordId || row.accountId);
 }
@@ -1852,7 +1877,7 @@ async function readLegacyRedeemerAccountSessions() {
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${SHEET_NAMES.RedeemerAccounts}!A2:J`,
+      range: `${SHEET_NAMES.RedeemerAccounts}!A2:K`,
     }),
     { label: 'Read legacy redeemer account rows' },
   ).catch(() => ({ data: {} }));
@@ -1875,6 +1900,9 @@ async function readLegacyRedeemerAccountSessions() {
           createdAt: row[6]?.trim() || '',
           updatedAt: row[7]?.trim() || '',
           lastLoginAt: row[7]?.trim() || '',
+          lastRedeemAttemptAt: row[8]?.trim() || '',
+          accountStatus: row[9]?.trim() || '',
+          accountStatusDetails: row[10]?.trim() || '',
         };
       }
 
@@ -1892,6 +1920,9 @@ async function readLegacyRedeemerAccountSessions() {
         createdAt: row[7]?.trim() || '',
         updatedAt: hasLegacyUpdatedAtColumn ? row[8]?.trim() || '' : lastLoginAt,
         lastLoginAt,
+        lastRedeemAttemptAt: row[10]?.trim() || '',
+        accountStatus: row[11]?.trim() || '',
+        accountStatusDetails: row[12]?.trim() || '',
       };
     })
     .filter((row) => row.accountId && row.sessionStateEnc);
@@ -1985,8 +2016,11 @@ async function syncRedeemerAccountsSheet(accounts) {
       gameLabels.join(', '),
       account.server || '',
       formatRedeemerSessionCell(account.sessionStateEnc),
-      formatRedeemerDateTime(account.createdAt),
-      formatRedeemerDateTime(account.lastLoginAt),
+      formatRedeemerDateTime(account.connectedAt || account.createdAt),
+      formatRedeemerDateTime(account.lastSessionSaveAt || account.lastLoginAt || account.updatedAt),
+      formatRedeemerDateTime(account.lastRedeemAttemptAt),
+      String(account.accountStatus || '').trim(),
+      String(account.accountStatusDetails || '').trim(),
     ];
   });
 
@@ -1994,7 +2028,7 @@ async function syncRedeemerAccountsSheet(accounts) {
     await runGoogleRequest(
       () => sheets.spreadsheets.values.clear({
         spreadsheetId,
-        range: `${SHEET_NAMES.RedeemerAccounts}!A2:H`,
+        range: `${SHEET_NAMES.RedeemerAccounts}!A2:K`,
       }),
       { label: 'Clear redeemer account rows' },
     );
@@ -2004,7 +2038,7 @@ async function syncRedeemerAccountsSheet(accounts) {
   await runGoogleRequest(
     () => sheets.spreadsheets.values.update({
       spreadsheetId,
-      range: `${SHEET_NAMES.RedeemerAccounts}!A1:H1`,
+      range: `${SHEET_NAMES.RedeemerAccounts}!A1:K1`,
       valueInputOption: 'RAW',
       requestBody: {
         values: SHEET_HEADERS.redeemerAccounts,
@@ -2016,7 +2050,7 @@ async function syncRedeemerAccountsSheet(accounts) {
   await runGoogleRequest(
     () => sheets.spreadsheets.values.update({
       spreadsheetId,
-      range: `${SHEET_NAMES.RedeemerAccounts}!A2:H${rows.length + 1}`,
+      range: `${SHEET_NAMES.RedeemerAccounts}!A2:K${rows.length + 1}`,
       valueInputOption: 'RAW',
       requestBody: {
         values: rows,
@@ -2029,18 +2063,18 @@ async function syncRedeemerAccountsSheet(accounts) {
     await runGoogleRequest(
       () => sheets.spreadsheets.values.clear({
         spreadsheetId,
-        range: `${SHEET_NAMES.RedeemerAccounts}!A${rows.length + 2}:H${existingRows.length + 1}`,
+        range: `${SHEET_NAMES.RedeemerAccounts}!A${rows.length + 2}:K${existingRows.length + 1}`,
       }),
       { label: 'Trim stale redeemer account rows' },
     );
   }
 
   await runGoogleRequest(
-    () => sheets.spreadsheets.values.clear({
-      spreadsheetId,
-      range: `${SHEET_NAMES.RedeemerAccounts}!I:J`,
-    }),
-    { label: 'Clear deprecated redeemer accounts columns I:J' },
+      () => sheets.spreadsheets.values.clear({
+        spreadsheetId,
+        range: `${SHEET_NAMES.RedeemerAccounts}!L:M`,
+      }),
+      { label: 'Clear deprecated redeemer accounts columns L:M' },
   ).catch(() => {});
 
   return rows;
