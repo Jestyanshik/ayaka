@@ -4,7 +4,7 @@ import path from 'node:path';
 import * as CONSTS from '../consts.js';
 import { files, webConfig } from '../config.js';
 import { logToFile } from '../logger.js';
-import { upsertSubscriberPreferences } from '../subscribers.js';
+import { listSubscriberRows, upsertSubscriberPreferences } from '../subscribers.js';
 import { listRedeemerAccounts, upsertRedeemerAccount } from './accountStore.js';
 import { redeemCurrentActiveCodesForSubscriber } from './autoRedeem.js';
 import { runAutoCheckInForUser } from './autoCheckIn.js';
@@ -1807,9 +1807,19 @@ export function registerRedeemConnectRoutes(app) {
       });
 
       if (!request.validationAccount && request.userId) {
+        const currentSubscriberRow = (await listSubscriberRows()).find((row) => (
+          String(row.userId || '').trim() === String(request.userId || '').trim()
+        )) || null;
         await upsertSubscriberPreferences(request.userId, request.userTag || '', {
-          autoCheckIn: 'TRUE',
-          autoCodeRedemption: 'TRUE',
+          autoCheckIn: currentSubscriberRow
+            ? (currentSubscriberRow.autoCheckIn ? 'TRUE' : 'FALSE')
+            : 'TRUE',
+          autoCodeRedemption: currentSubscriberRow
+            ? (currentSubscriberRow.autoCodeRedemption ? 'TRUE' : 'FALSE')
+            : 'TRUE',
+          sessionErrorDm: currentSubscriberRow
+            ? (currentSubscriberRow.sessionErrorDm ? 'TRUE' : 'FALSE')
+            : 'TRUE',
         });
         setFinalizeProgress(req.params.token, {
           percent: 80,

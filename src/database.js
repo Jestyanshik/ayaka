@@ -24,6 +24,7 @@ const SHEET_HEADERS = {
     'Code_Notifications_ZZZ',
     'Auto_Check_In',
     'Auto_Code_Redemption',
+    'Session_Error_DM',
     'AddedAt',
     'LastDeliveredAt',
     'DeliveryStatus',
@@ -39,6 +40,7 @@ const SHEET_HEADERS = {
     'Connected at',
     'Last session save',
     'Last redeem attempt',
+    'Last session check at',
     'Status',
     'Status details',
   ]],
@@ -831,7 +833,7 @@ async function ensureSubscriberCheckboxColumns(sheets, spreadsheetId) {
                 sheetId: sheet.properties.sheetId,
                 startRowIndex: 1,
                 startColumnIndex: 2,
-                endColumnIndex: 7,
+                endColumnIndex: 8,
               },
               cell: {
                 dataValidation: {
@@ -1316,7 +1318,7 @@ async function listSubscribersFromSheet() {
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${SHEET_NAMES.Subscribers}!A2:K`,
+      range: `${SHEET_NAMES.Subscribers}!A2:L`,
     }),
     { label: 'Read subscribers list' },
   ).catch(() => ({ data: {} }));
@@ -1346,7 +1348,7 @@ async function getSubscriberRows() {
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${SHEET_NAMES.Subscribers}!A2:K`,
+      range: `${SHEET_NAMES.Subscribers}!A2:L`,
     }),
     { label: 'Read subscriber rows' },
   ).catch(() => ({ data: {} }));
@@ -1357,9 +1359,9 @@ async function getSubscriberRows() {
     spreadsheetId,
     rows: rows.map((row, index) => ({
       rowNumber: index + 2,
-      username: (row.length >= 11 || row.length >= 9 || row.length >= 3 ? row[0] : '')?.trim() || '',
+      username: (row.length >= 12 || row.length >= 9 || row.length >= 3 ? row[0] : '')?.trim() || '',
       userId: (
-        row.length >= 11
+        row.length >= 12
           ? row[1]
           : row.length >= 9
           ? row[1]
@@ -1367,22 +1369,22 @@ async function getSubscriberRows() {
           ? row[1]
           : (row.length === 2 && isLikelyDiscordUserId(row[0]) && isLikelyAddedAt(row[1]) ? row[0] : '')
       )?.trim(),
-      codeNotificationsGI: row.length >= 11
+      codeNotificationsGI: row.length >= 12
         ? normalizeBooleanCellValue(row[2], 'TRUE') === 'TRUE'
         : row.length >= 9
           ? normalizeBooleanCellValue(row[2], 'TRUE') === 'TRUE'
           : true,
-      codeNotificationsHSR: row.length >= 11
+      codeNotificationsHSR: row.length >= 12
         ? normalizeBooleanCellValue(row[3], 'TRUE') === 'TRUE'
         : row.length >= 9
           ? normalizeBooleanCellValue(row[2], 'TRUE') === 'TRUE'
           : true,
-      codeNotificationsZZZ: row.length >= 11
+      codeNotificationsZZZ: row.length >= 12
         ? normalizeBooleanCellValue(row[4], 'TRUE') === 'TRUE'
         : row.length >= 9
           ? normalizeBooleanCellValue(row[2], 'TRUE') === 'TRUE'
           : true,
-      codeNotifications: row.length >= 11
+      codeNotifications: row.length >= 12
         ? (
           normalizeBooleanCellValue(row[2], 'TRUE') === 'TRUE'
           || normalizeBooleanCellValue(row[3], 'TRUE') === 'TRUE'
@@ -1391,18 +1393,23 @@ async function getSubscriberRows() {
         : row.length >= 9
           ? normalizeBooleanCellValue(row[2], 'TRUE') === 'TRUE'
           : true,
-      autoCheckIn: row.length >= 11
+      autoCheckIn: row.length >= 12
         ? normalizeBooleanCellValue(row[5], 'TRUE') === 'TRUE'
         : row.length >= 9
           ? normalizeBooleanCellValue(row[3], 'TRUE') === 'TRUE'
           : true,
-      autoCodeRedemption: row.length >= 11
+      autoCodeRedemption: row.length >= 12
         ? normalizeBooleanCellValue(row[6], 'TRUE') === 'TRUE'
         : row.length >= 9
           ? normalizeBooleanCellValue(row[4], 'TRUE') === 'TRUE'
           : true,
+      sessionErrorDm: row.length >= 12
+        ? normalizeBooleanCellValue(row[7], 'TRUE') === 'TRUE'
+        : true,
       addedAt: (
-        row.length >= 11
+        row.length >= 12
+          ? row[8]
+          : row.length >= 11
           ? row[7]
           : row.length >= 9
           ? row[5]
@@ -1410,9 +1417,9 @@ async function getSubscriberRows() {
           ? row[2]
           : (row.length === 2 && isLikelyDiscordUserId(row[0]) && isLikelyAddedAt(row[1]) ? row[1] : '')
       )?.trim() || '',
-      lastDeliveredAt: row.length >= 11 ? row[8]?.trim() || '' : row.length >= 9 ? row[6]?.trim() || '' : row.length >= 4 ? row[3]?.trim() || '' : '',
-      deliveryStatus: row.length >= 11 ? row[9]?.trim() || '' : row.length >= 9 ? row[7]?.trim() || '' : row.length >= 5 ? row[4]?.trim() || '' : '',
-      failuresCount: row.length >= 11 ? parseFailuresCount(row[10]) : row.length >= 9 ? parseFailuresCount(row[8]) : row.length >= 6 ? parseFailuresCount(row[5]) : 0,
+      lastDeliveredAt: row.length >= 12 ? row[9]?.trim() || '' : row.length >= 11 ? row[8]?.trim() || '' : row.length >= 9 ? row[6]?.trim() || '' : row.length >= 4 ? row[3]?.trim() || '' : '',
+      deliveryStatus: row.length >= 12 ? row[10]?.trim() || '' : row.length >= 11 ? row[9]?.trim() || '' : row.length >= 9 ? row[7]?.trim() || '' : row.length >= 5 ? row[4]?.trim() || '' : '',
+      failuresCount: row.length >= 12 ? parseFailuresCount(row[11]) : row.length >= 11 ? parseFailuresCount(row[10]) : row.length >= 9 ? parseFailuresCount(row[8]) : row.length >= 6 ? parseFailuresCount(row[5]) : 0,
     })).filter((row) => row.userId),
   };
 }
@@ -1426,6 +1433,7 @@ async function addSubscriberToSheet(userId, username = '', options = {}) {
     codeNotificationsZZZ: options.codeNotificationsZZZ ?? options.codeNotifications,
     autoCheckIn: options.autoCheckIn,
     autoCodeRedemption: options.autoCodeRedemption,
+    sessionErrorDm: options.sessionErrorDm,
   }]);
   return { subscribed: true };
 }
@@ -1486,6 +1494,7 @@ async function addSubscribersToSheet(subscribers) {
     const codeNotificationsZZZ = typeof entry === 'string' ? 'TRUE' : normalizeBooleanCellValue(entry?.codeNotificationsZZZ ?? entry?.codeNotifications ?? 'TRUE', 'TRUE');
     const autoCheckIn = typeof entry === 'string' ? 'TRUE' : normalizeBooleanCellValue(entry?.autoCheckIn ?? 'TRUE', 'TRUE');
     const autoCodeRedemption = typeof entry === 'string' ? 'TRUE' : normalizeBooleanCellValue(entry?.autoCodeRedemption ?? 'TRUE', 'TRUE');
+    const sessionErrorDm = typeof entry === 'string' ? 'TRUE' : normalizeBooleanCellValue(entry?.sessionErrorDm ?? 'TRUE', 'TRUE');
 
     if (!userId || seenUserIds.has(userId)) {
       continue;
@@ -1500,6 +1509,7 @@ async function addSubscribersToSheet(subscribers) {
       codeNotificationsZZZ,
       autoCheckIn,
       autoCodeRedemption,
+      sessionErrorDm,
     });
   }
 
@@ -1519,7 +1529,7 @@ async function addSubscribersToSheet(subscribers) {
   await runGoogleRequest(
     () => sheets.spreadsheets.values.append({
       spreadsheetId,
-      range: `${SHEET_NAMES.Subscribers}!A:K`,
+      range: `${SHEET_NAMES.Subscribers}!A:L`,
       valueInputOption: 'USER_ENTERED',
       insertDataOption: 'INSERT_ROWS',
       requestBody: {
@@ -1531,6 +1541,7 @@ async function addSubscribersToSheet(subscribers) {
           codeNotificationsZZZ,
           autoCheckIn,
           autoCodeRedemption,
+          sessionErrorDm,
         }) => [
           username,
           userId,
@@ -1539,6 +1550,7 @@ async function addSubscribersToSheet(subscribers) {
           booleanCellToPrimitive(codeNotificationsZZZ, true),
           booleanCellToPrimitive(autoCheckIn, true),
           booleanCellToPrimitive(autoCodeRedemption, true),
+          booleanCellToPrimitive(sessionErrorDm, true),
           addedAt,
           '',
           'never_sent',
@@ -1561,7 +1573,7 @@ async function updateSubscriberUsernames(entries) {
   const rawResponse = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${SHEET_NAMES.Subscribers}!A2:K`,
+      range: `${SHEET_NAMES.Subscribers}!A2:L`,
     }),
     { label: 'Read raw subscriber rows for username migration' },
   ).catch(() => ({ data: {} }));
@@ -1602,16 +1614,16 @@ async function updateSubscriberUsernames(entries) {
             && isLikelyDiscordUserId(rawRow[0])
             && isLikelyAddedAt(rawRow[1]);
           const target = rows.find((row) => row.rowNumber === rowNumber);
-          const isLegacyStructuredRow = rawRow.length >= 3 && rawRow.length < 11;
+          const isLegacyStructuredRow = rawRow.length >= 3 && rawRow.length < 12;
 
           return isLegacyTwoColumnRow
             ? {
-                range: `${SHEET_NAMES.Subscribers}!A${rowNumber}:K${rowNumber}`,
-                values: [[username, userId, true, true, true, true, true, addedAt, '', 'never_sent', '0']],
+                range: `${SHEET_NAMES.Subscribers}!A${rowNumber}:L${rowNumber}`,
+                values: [[username, userId, true, true, true, true, true, true, addedAt, '', 'never_sent', '0']],
               }
             : isLegacyStructuredRow
               ? {
-                  range: `${SHEET_NAMES.Subscribers}!A${rowNumber}:K${rowNumber}`,
+                  range: `${SHEET_NAMES.Subscribers}!A${rowNumber}:L${rowNumber}`,
                   values: [[
                     username,
                     userId,
@@ -1620,6 +1632,7 @@ async function updateSubscriberUsernames(entries) {
                     target?.codeNotificationsZZZ ?? true,
                     target?.autoCheckIn ?? true,
                     target?.autoCodeRedemption ?? true,
+                    target?.sessionErrorDm ?? true,
                     target.addedAt,
                     target.lastDeliveredAt,
                     target.deliveryStatus || 'never_sent',
@@ -1650,6 +1663,7 @@ async function upsertSubscriberPreferences(userId, username = '', options = {}) 
     booleanCellToPrimitive(options.codeNotificationsZZZ ?? (target?.codeNotificationsZZZ ? 'TRUE' : 'FALSE'), true),
     booleanCellToPrimitive(options.autoCheckIn ?? (target?.autoCheckIn ? 'TRUE' : 'FALSE'), true),
     booleanCellToPrimitive(options.autoCodeRedemption ?? (target?.autoCodeRedemption ? 'TRUE' : 'FALSE'), true),
+    booleanCellToPrimitive(options.sessionErrorDm ?? (target?.sessionErrorDm ? 'TRUE' : 'FALSE'), true),
     target?.addedAt || formatAddedAt(),
     target?.lastDeliveredAt || '',
     target?.deliveryStatus || 'never_sent',
@@ -1665,6 +1679,7 @@ async function upsertSubscriberPreferences(userId, username = '', options = {}) 
       codeNotificationsZZZ: values[4],
       autoCheckIn: values[5],
       autoCodeRedemption: values[6],
+      sessionErrorDm: values[7],
     }]);
     return { subscribed: true, created: true };
   }
@@ -1672,7 +1687,7 @@ async function upsertSubscriberPreferences(userId, username = '', options = {}) 
   await runGoogleRequest(
     () => sheets.spreadsheets.values.update({
       spreadsheetId,
-      range: `${SHEET_NAMES.Subscribers}!A${target.rowNumber}:K${target.rowNumber}`,
+      range: `${SHEET_NAMES.Subscribers}!A${target.rowNumber}:L${target.rowNumber}`,
       valueInputOption: 'USER_ENTERED',
       requestBody: {
         values: [values],
@@ -1730,15 +1745,15 @@ async function updateSubscriberDeliveryStatuses(entries) {
           failuresCount,
         }) => ([
           {
-            range: `${SHEET_NAMES.Subscribers}!I${rowNumber}`,
+            range: `${SHEET_NAMES.Subscribers}!J${rowNumber}`,
             values: [[lastDeliveredAt]],
           },
           {
-            range: `${SHEET_NAMES.Subscribers}!J${rowNumber}`,
+            range: `${SHEET_NAMES.Subscribers}!K${rowNumber}`,
             values: [[deliveryStatus]],
           },
           {
-            range: `${SHEET_NAMES.Subscribers}!K${rowNumber}`,
+            range: `${SHEET_NAMES.Subscribers}!L${rowNumber}`,
             values: [[failuresCount]],
           },
         ])),
@@ -1764,6 +1779,7 @@ async function migrateSubscribersSheetSchema() {
           row.codeNotificationsZZZ === true,
           row.autoCheckIn === true,
           row.autoCodeRedemption === true,
+          row.sessionErrorDm === true,
           row.addedAt || formatAddedAt(),
           row.lastDeliveredAt || '',
           row.deliveryStatus || 'never_sent',
@@ -1780,7 +1796,7 @@ async function migrateSubscribersSheetSchema() {
         requestBody: {
           valueInputOption: 'USER_ENTERED',
           data: updates.map(({ rowNumber, values }) => ({
-            range: `${SHEET_NAMES.Subscribers}!A${rowNumber}:K${rowNumber}`,
+            range: `${SHEET_NAMES.Subscribers}!A${rowNumber}:L${rowNumber}`,
             values,
           })),
         },
@@ -1798,7 +1814,7 @@ async function getRedeemerAccountRows() {
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${SHEET_NAMES.RedeemerAccounts}!A2:K`,
+      range: `${SHEET_NAMES.RedeemerAccounts}!A2:L`,
     }),
     { label: 'Read redeemer account rows' },
   ).catch(() => ({ data: {} }));
@@ -1812,6 +1828,7 @@ async function getRedeemerAccountRows() {
     const isLegacyFormat = /^\d{15,20}-/u.test(row[0] || '') || row.length >= 9;
 
     if (isCurrentFormat) {
+      const hasSessionCheckColumn = row.length >= 12;
       return {
         rowNumber: index + 2,
         accountId: row[0]?.trim() || '',
@@ -1825,8 +1842,9 @@ async function getRedeemerAccountRows() {
         updatedAt: row[7]?.trim() || '',
         lastLoginAt: row[7]?.trim() || '',
         lastRedeemAttemptAt: row[8]?.trim() || '',
-        accountStatus: row[9]?.trim() || '',
-        accountStatusDetails: row[10]?.trim() || '',
+        lastSessionCheckAt: hasSessionCheckColumn ? row[9]?.trim() || '' : '',
+        accountStatus: row[hasSessionCheckColumn ? 10 : 9]?.trim() || '',
+        accountStatusDetails: row[hasSessionCheckColumn ? 11 : 10]?.trim() || '',
       };
     }
 
@@ -1848,8 +1866,9 @@ async function getRedeemerAccountRows() {
         updatedAt: hasLegacyUpdatedAtColumn ? row[8]?.trim() || '' : lastLoginAt,
         lastLoginAt,
         lastRedeemAttemptAt: row[10]?.trim() || '',
-        accountStatus: row[11]?.trim() || '',
-        accountStatusDetails: row[12]?.trim() || '',
+        lastSessionCheckAt: row[11]?.trim() || '',
+        accountStatus: row[12]?.trim() || '',
+        accountStatusDetails: row[13]?.trim() || '',
       };
     }
 
@@ -1866,8 +1885,9 @@ async function getRedeemerAccountRows() {
       updatedAt: '',
       lastLoginAt: row[7]?.trim() || '',
       lastRedeemAttemptAt: row[8]?.trim() || '',
-      accountStatus: row[9]?.trim() || '',
-      accountStatusDetails: row[10]?.trim() || '',
+      lastSessionCheckAt: row[9]?.trim() || '',
+      accountStatus: row[10]?.trim() || '',
+      accountStatusDetails: row[11]?.trim() || '',
     };
   }).filter((row) => row.discordId || row.accountId);
 }
@@ -1877,7 +1897,7 @@ async function readLegacyRedeemerAccountSessions() {
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${SHEET_NAMES.RedeemerAccounts}!A2:K`,
+      range: `${SHEET_NAMES.RedeemerAccounts}!A2:L`,
     }),
     { label: 'Read legacy redeemer account rows' },
   ).catch(() => ({ data: {} }));
@@ -1890,6 +1910,7 @@ async function readLegacyRedeemerAccountSessions() {
         && !isEncryptedSessionCell(row[4])
         && !isEncryptedSessionCell(row[3]);
       if (isCurrentFormat) {
+        const hasSessionCheckColumn = row.length >= 12;
         return {
           accountId: row[0]?.trim() || '',
           ownerUserId: row[2]?.trim() || '',
@@ -1901,8 +1922,9 @@ async function readLegacyRedeemerAccountSessions() {
           updatedAt: row[7]?.trim() || '',
           lastLoginAt: row[7]?.trim() || '',
           lastRedeemAttemptAt: row[8]?.trim() || '',
-          accountStatus: row[9]?.trim() || '',
-          accountStatusDetails: row[10]?.trim() || '',
+          lastSessionCheckAt: hasSessionCheckColumn ? row[9]?.trim() || '' : '',
+          accountStatus: row[hasSessionCheckColumn ? 10 : 9]?.trim() || '',
+          accountStatusDetails: row[hasSessionCheckColumn ? 11 : 10]?.trim() || '',
         };
       }
 
@@ -1921,8 +1943,9 @@ async function readLegacyRedeemerAccountSessions() {
         updatedAt: hasLegacyUpdatedAtColumn ? row[8]?.trim() || '' : lastLoginAt,
         lastLoginAt,
         lastRedeemAttemptAt: row[10]?.trim() || '',
-        accountStatus: row[11]?.trim() || '',
-        accountStatusDetails: row[12]?.trim() || '',
+        lastSessionCheckAt: row[11]?.trim() || '',
+        accountStatus: row[12]?.trim() || '',
+        accountStatusDetails: row[13]?.trim() || '',
       };
     })
     .filter((row) => row.accountId && row.sessionStateEnc);
@@ -2019,6 +2042,7 @@ async function syncRedeemerAccountsSheet(accounts) {
       formatRedeemerDateTime(account.connectedAt || account.createdAt),
       formatRedeemerDateTime(account.lastSessionSaveAt || account.lastLoginAt || account.updatedAt),
       formatRedeemerDateTime(account.lastRedeemAttemptAt),
+      formatRedeemerDateTime(account.lastSessionCheckAt),
       String(account.accountStatus || '').trim(),
       String(account.accountStatusDetails || '').trim(),
     ];
@@ -2028,7 +2052,7 @@ async function syncRedeemerAccountsSheet(accounts) {
     await runGoogleRequest(
       () => sheets.spreadsheets.values.clear({
         spreadsheetId,
-        range: `${SHEET_NAMES.RedeemerAccounts}!A2:K`,
+        range: `${SHEET_NAMES.RedeemerAccounts}!A2:L`,
       }),
       { label: 'Clear redeemer account rows' },
     );
@@ -2038,7 +2062,7 @@ async function syncRedeemerAccountsSheet(accounts) {
   await runGoogleRequest(
     () => sheets.spreadsheets.values.update({
       spreadsheetId,
-      range: `${SHEET_NAMES.RedeemerAccounts}!A1:K1`,
+      range: `${SHEET_NAMES.RedeemerAccounts}!A1:L1`,
       valueInputOption: 'RAW',
       requestBody: {
         values: SHEET_HEADERS.redeemerAccounts,
@@ -2050,7 +2074,7 @@ async function syncRedeemerAccountsSheet(accounts) {
   await runGoogleRequest(
     () => sheets.spreadsheets.values.update({
       spreadsheetId,
-      range: `${SHEET_NAMES.RedeemerAccounts}!A2:K${rows.length + 1}`,
+      range: `${SHEET_NAMES.RedeemerAccounts}!A2:L${rows.length + 1}`,
       valueInputOption: 'RAW',
       requestBody: {
         values: rows,
@@ -2063,7 +2087,7 @@ async function syncRedeemerAccountsSheet(accounts) {
     await runGoogleRequest(
       () => sheets.spreadsheets.values.clear({
         spreadsheetId,
-        range: `${SHEET_NAMES.RedeemerAccounts}!A${rows.length + 2}:K${existingRows.length + 1}`,
+        range: `${SHEET_NAMES.RedeemerAccounts}!A${rows.length + 2}:L${existingRows.length + 1}`,
       }),
       { label: 'Trim stale redeemer account rows' },
     );
@@ -2072,9 +2096,9 @@ async function syncRedeemerAccountsSheet(accounts) {
   await runGoogleRequest(
       () => sheets.spreadsheets.values.clear({
         spreadsheetId,
-        range: `${SHEET_NAMES.RedeemerAccounts}!L:M`,
+        range: `${SHEET_NAMES.RedeemerAccounts}!M:N`,
       }),
-      { label: 'Clear deprecated redeemer accounts columns L:M' },
+      { label: 'Clear deprecated redeemer accounts columns M:N' },
   ).catch(() => {});
 
   return rows;

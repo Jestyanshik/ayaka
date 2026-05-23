@@ -1,5 +1,6 @@
 import { notificationConfig } from '../config.js';
 import { sendDirectMessage } from '../discordClient.js';
+import { listSubscriberRows } from '../subscribers.js';
 import { getRedeemGame } from './constants.js';
 import { updateRedeemerAccountStatus } from './accountStore.js';
 
@@ -45,6 +46,20 @@ function isReconnectRequiredStatus(status) {
     || normalized === 'reconnect_required'
     || normalized === 'verify_failed'
     || normalized === 'redeem_failed';
+}
+
+async function isSessionErrorDmEnabled(ownerUserId) {
+  const normalizedUserId = String(ownerUserId || '').trim();
+  if (!normalizedUserId) {
+    return false;
+  }
+
+  try {
+    const row = (await listSubscriberRows()).find((entry) => String(entry.userId || '').trim() === normalizedUserId);
+    return row ? row.sessionErrorDm !== false : true;
+  } catch {
+    return true;
+  }
 }
 
 export function buildAccountStatus({
@@ -136,7 +151,7 @@ export async function markRedeemerAccountIssue({
     'Please run `/redeem-connect` again to refresh your HoYoverse session.',
   ];
 
-  if (ownerUserId) {
+  if (ownerUserId && await isSessionErrorDmEnabled(ownerUserId)) {
     sendDirectMessage(ownerUserId, ownerLines.join('\n')).catch((error) => {
       logToFile(`Failed to DM redeemer owner ${ownerUserId} for account ${account.id}: ${error.message}`, 'ERROR');
     });

@@ -13,7 +13,7 @@ import {
   MarkCodesSentZZZ,
   ensureDatabaseReady,
 } from './database.js';
-import { listSubscribers } from './subscribers.js';
+import { listSubscriberRows, listSubscribers } from './subscribers.js';
 import { sendCodesToSubscribers, sendComponentMessage } from './codePosting.js';
 import { buildGameJobs, getAllGameDefinitions, getGameByAlias } from './gameCatalog.js';
 import { probeRedeemCode } from './redeemer-probe.js';
@@ -22,8 +22,18 @@ import {
   buildRedeemConnectUrl,
   createRedeemConnectRequest,
 } from './redeemer/connectFlow.js';
-import { listRedeemerAccounts } from './redeemer/accountStore.js';
+import {
+  listRedeemerAccounts,
+  loadRedeemerAccount,
+  updateRedeemerAccountStatus,
+} from './redeemer/accountStore.js';
+import { markRedeemerAccountIssue } from './redeemer/accountStatus.js';
 import { getRedeemGame, getRedeemServer } from './redeemer/constants.js';
+import { redeemCodeDirectByGame } from './redeemer/directRedeem.js';
+
+const SESSION_CHECK_CONCURRENCY = 1;
+const SESSION_CHECK_DELAY_MS = 1_500;
+let runningSessionCheckPromise = null;
 
 function formatStatusLine(label, count) {
   return `${label}: ${count}`;
@@ -164,6 +174,515 @@ async function handleSheetsCheckCommand(message, logToFile) {
     logToFile(`Sheets health check failed: ${error.message}`, 'ERROR');
     await sendAdminResponse(message, `Google Sheets check failed: ${error.message}`);
   }
+}
+
+async function sendChunkedAdminResponse(message, lines, {
+  maxLength = 1800,
+  fallbackFileName = 'session-check-report.txt',
+} = {}) {
+  const content = Array.isArray(lines) ? lines.join('\n') : String(lines || '');
+  if (content.length <= maxLength) {
+    await sendAdminResponse(message, content);
+    return;
+  }
+
+  if (content.length <= 12_000) {
+    const chunks = [];
+    let currentChunk = '';
+    for (const line of content.split('\n')) {
+      const nextChunk = currentChunk ? `${currentChunk}\n${line}` : line;
+      if (nextChunk.length > maxLength) {
+        if (currentChunk) {
+          chunks.push(currentChunk);
+        }
+        currentChunk = line;
+      } else {
+        currentChunk = nextChunk;
+      }
+    }
+
+    if (currentChunk) {
+      chunks.push(currentChunk);
+    }
+
+    for (const chunk of chunks) {
+      await sendAdminResponse(message, chunk);
+    }
+    return;
+  }
+
+  await message.channel.send({
+    content: 'Session check finished. Full report attached.',
+    files: [{
+      attachment: Buffer.from(content, 'utf8'),
+      name: fallbackFileName,
+    }],
+  });
+}
+
+function delay(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function mapWithConcurrency(items, concurrency, worker) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+
+  const runners = Array.from({ length: Math.max(1, Math.min(concurrency, items.length || 1)) }, async () => {
+    while (true) {
+      const currentIndex = nextIndex;
+      nextIndex += 1;
+
+      if (currentIndex >= items.length) {
+        return;
+      }
+
+      results[currentIndex] = await worker(items[currentIndex], currentIndex);
+    }
+  });
+
+  await Promise.all(runners);
+  return results;
+}
+
+function normalizeSessionCheckStage(stage) {
+  const normalized = String(stage || '').trim();
+  if (!normalized) {
+    return 'directRedeem';
+  }
+
+  if (normalized === 'role_lookup') {
+    return 'roleLookup';
+  }
+
+  if (normalized === 'redeem') {
+    return 'directRedeem';
+  }
+
+  return normalized;
+}
+
+function parseIsoTimeMs(value) {
+  const parsed = Date.parse(String(value || '').trim());
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function pickLatestCodeRow(rows) {
+  return [...rows]
+    .filter((row) => row?.code)
+    .sort((left, right) => {
+      const leftTime = Math.max(
+        parseIsoTimeMs(left.checkedAt),
+        parseIsoTimeMs(left.sentAt),
+        parseIsoTimeMs(left.addedAt),
+      );
+      const rightTime = Math.max(
+        parseIsoTimeMs(right.checkedAt),
+        parseIsoTimeMs(right.sentAt),
+        parseIsoTimeMs(right.addedAt),
+      );
+      return rightTime - leftTime;
+    })[0] || null;
+}
+
+async function selectSessionCheckCode(gameKey, logToFile) {
+  const fetchers = {
+    genshin: {
+      pending: GetPendingCodeInfosGI,
+      active: GetCurrentActiveCodesGI,
+    },
+    hsr: {
+      pending: GetPendingCodeInfosHSR,
+      active: GetCurrentActiveCodesHSR,
+    },
+    zzz: {
+      pending: GetPendingCodeInfosZZZ,
+      active: GetCurrentActiveCodesZZZ,
+    },
+  };
+  const config = fetchers[gameKey];
+  if (!config) {
+    return null;
+  }
+
+  const [pendingRows, activeRows] = await Promise.all([
+    config.pending().catch(() => []),
+    config.active().catch(() => []),
+  ]);
+  const candidateMap = new Map();
+
+  for (const row of [...pendingRows, ...activeRows]) {
+    if (row?.code) {
+      candidateMap.set(row.code, row);
+    }
+  }
+
+  const selected = pickLatestCodeRow([...candidateMap.values()]);
+  if (selected?.code) {
+    logToFile(`Session check code selected for ${gameKey}: code=${selected.code} source=${selected.source || 'unknown'} addedAt=${selected.addedAt || ''}`);
+  } else {
+    logToFile(`Session check code was not found for ${gameKey}.`, 'ERROR');
+  }
+
+  return selected;
+}
+
+function summarizeSessionRedeemOutcome({ account, gameKey, code, redeemResult, error = null }) {
+  const accountLabel = account.label || account.id;
+
+  if (error) {
+    const message = String(error.message || error || '').trim();
+    const lowered = message.toLowerCase();
+    const category = /timed out|timeout|network|fetch failed|econn|enotfound|eai_again/iu.test(lowered)
+      ? 'api_error'
+      : 'unknown_error';
+    return {
+      accountId: account.id,
+      accountLabel,
+      gameKey,
+      code,
+      category,
+      status: category,
+      details: `game=${gameKey} stage=directRedeem error=${message || 'unknown error'}`,
+      reportLine: `- ${accountLabel} / ${gameKey} / ${category} / retcode=n/a / ${message || 'unknown error'}`,
+      reconnectRequired: false,
+      retcode: null,
+      message,
+      stage: 'directRedeem',
+    };
+  }
+
+  const text = String(redeemResult?.result?.text || '').trim();
+  const retcode = redeemResult?.retcode ?? null;
+  const classification = String(redeemResult?.classification || '').trim().toLowerCase();
+  const stage = normalizeSessionCheckStage(redeemResult?.failureStage || 'directRedeem');
+
+  if (classification === 'not_authenticated' || retcode === -100) {
+    return {
+      accountId: account.id,
+      accountLabel,
+      gameKey,
+      code,
+      category: 'reconnect_required',
+      status: 'reconnect_required',
+      details: `game=${gameKey} stage=${stage} retcode=${retcode ?? 'n/a'} error=${text || 'reconnect required'}`,
+      reportLine: `- ${accountLabel} / ${gameKey} / reconnect_required / retcode=${retcode ?? 'n/a'} / ${text || 'reconnect required'}`,
+      reconnectRequired: true,
+      retcode,
+      message: text,
+      stage,
+    };
+  }
+
+  if (classification === 'character_required') {
+    return {
+      accountId: account.id,
+      accountLabel,
+      gameKey,
+      code,
+      category: 'no_role',
+      status: 'no_role',
+      details: `game=${gameKey} stage=roleLookup retcode=${retcode ?? 'n/a'} error=${text || 'no matching role found'}`,
+      reportLine: `- ${accountLabel} / ${gameKey} / no_role / retcode=${retcode ?? 'n/a'} / ${text || 'no matching role found'}`,
+      reconnectRequired: false,
+      retcode,
+      message: text,
+      stage: 'roleLookup',
+    };
+  }
+
+  if (classification === 'success' || classification === 'already_redeemed') {
+    return {
+      accountId: account.id,
+      accountLabel,
+      gameKey,
+      code,
+      category: 'working',
+      status: 'working',
+      details: `game=${gameKey} stage=directRedeem retcode=${retcode ?? 0} error=${text || classification}`,
+      reportLine: `- ${accountLabel} / ${gameKey} / working / retcode=${retcode ?? 0} / ${text || classification}`,
+      reconnectRequired: false,
+      retcode,
+      message: text,
+      stage: 'directRedeem',
+    };
+  }
+
+  if (['invalid', 'expired', 'max_usage_reached', 'unusable', 'cooldown'].includes(classification)) {
+    return {
+      accountId: account.id,
+      accountLabel,
+      gameKey,
+      code,
+      category: 'code_invalid_or_expired',
+      status: 'code_invalid_or_expired',
+      details: `game=${gameKey} stage=directRedeem retcode=${retcode ?? 'n/a'} error=${text || classification}`,
+      reportLine: `- ${accountLabel} / ${gameKey} / code_invalid_or_expired / retcode=${retcode ?? 'n/a'} / ${text || classification}`,
+      reconnectRequired: false,
+      retcode,
+      message: text,
+      stage: 'directRedeem',
+    };
+  }
+
+  return {
+    accountId: account.id,
+    accountLabel,
+    gameKey,
+    code,
+    category: 'unknown_error',
+    status: 'unknown_error',
+    details: `game=${gameKey} stage=${stage} retcode=${retcode ?? 'n/a'} error=${text || 'unknown error'}`,
+    reportLine: `- ${accountLabel} / ${gameKey} / unknown_error / retcode=${retcode ?? 'n/a'} / ${text || 'unknown error'}`,
+    reconnectRequired: false,
+    retcode,
+    message: text,
+    stage,
+  };
+}
+
+function pickAccountLevelStatus(results) {
+  const orderedCategories = [
+    'reconnect_required',
+    'api_error',
+    'unknown_error',
+    'no_role',
+    'code_invalid_or_expired',
+    'working',
+  ];
+
+  for (const category of orderedCategories) {
+    const match = results.find((entry) => entry.category === category);
+    if (match) {
+      return match;
+    }
+  }
+
+  return {
+    category: 'unknown_error',
+    status: 'unknown_error',
+    details: 'no session checks were executed',
+  };
+}
+
+async function persistAccountSessionCheckResult(account, accountResults, logToFile) {
+  const checkedAt = new Date().toISOString();
+  const overall = pickAccountLevelStatus(accountResults);
+
+  if (overall.category === 'working') {
+    await updateRedeemerAccountStatus(account.id, {
+      status: 'working',
+      details: overall.details,
+    }, {
+      lastSessionCheckAt: checkedAt,
+    });
+    return;
+  }
+
+  const reconnectMatch = accountResults.find((entry) => entry.reconnectRequired);
+  if (reconnectMatch) {
+    await markRedeemerAccountIssue({
+      account,
+      gameKey: reconnectMatch.gameKey,
+      kind: 'not_authenticated',
+      stage: reconnectMatch.stage || 'verifyCookieToken',
+      retcode: reconnectMatch.retcode ?? -100,
+      message: reconnectMatch.message || 'reconnect required',
+      logToFile,
+    });
+    await updateRedeemerAccountStatus(account.id, {
+      status: 'reconnect_required',
+      details: reconnectMatch.details,
+    }, {
+      lastSessionCheckAt: checkedAt,
+    });
+    return;
+  }
+
+  const statusPayload = {
+    status: overall.status || 'unknown_error',
+    details: overall.details || 'session check failed',
+  };
+
+  await updateRedeemerAccountStatus(account.id, statusPayload, {
+    lastSessionCheckAt: checkedAt,
+  });
+}
+
+async function checkSingleAccountSessions(account, codeByGame, logToFile) {
+  const hydratedAccount = await loadRedeemerAccount(account.id);
+  const accountForChecks = hydratedAccount || account;
+  const games = Array.isArray(account.games) ? account.games : [];
+  const results = [];
+
+  for (const gameKey of games) {
+    logToFile(`Session check started: account=${account.id} game=${gameKey}`);
+    const selectedCode = codeByGame.get(gameKey) || null;
+
+    if (!accountForChecks?.storageState) {
+      const result = {
+        accountId: account.id,
+        accountLabel: account.label || account.id,
+        gameKey,
+        category: 'reconnect_required',
+        status: 'reconnect_required',
+        details: `game=${gameKey} stage=cookies error=stored session is missing`,
+        reportLine: `- ${account.label || account.id} / ${gameKey} - stored session is missing`,
+        reconnectRequired: true,
+        retcode: -100,
+        message: 'Stored session is missing.',
+        stage: 'cookies',
+      };
+      results.push(result);
+      await delay(SESSION_CHECK_DELAY_MS);
+      continue;
+    }
+
+    if (!selectedCode?.code) {
+      results.push({
+        accountId: account.id,
+        accountLabel: account.label || account.id,
+        gameKey,
+        code: '',
+        category: 'unknown_error',
+        status: 'unknown_error',
+        details: `game=${gameKey} stage=codeLookup error=no active code available`,
+        reportLine: `- ${account.label || account.id} / ${gameKey} / unknown_error / retcode=n/a / no active code available`,
+        reconnectRequired: false,
+        retcode: null,
+        message: 'No active code available for session check.',
+        stage: 'codeLookup',
+      });
+      await delay(SESSION_CHECK_DELAY_MS);
+      continue;
+    }
+
+    try {
+      const redeemResult = await redeemCodeDirectByGame({
+        accountId: account.id,
+        gameKey,
+        code: selectedCode.code,
+        server: account.server || '',
+        onStep: (stepMessage) => {
+          logToFile(`Session check step: account=${account.id} game=${gameKey} | ${stepMessage}`);
+        },
+      });
+      results.push(summarizeSessionRedeemOutcome({
+        account: accountForChecks,
+        gameKey,
+        code: selectedCode.code,
+        redeemResult,
+      }));
+    } catch (error) {
+      results.push(summarizeSessionRedeemOutcome({
+        account: accountForChecks,
+        gameKey,
+        code: selectedCode.code,
+        error,
+      }));
+    }
+
+    await delay(SESSION_CHECK_DELAY_MS);
+  }
+
+  await persistAccountSessionCheckResult(accountForChecks, results, logToFile);
+  return results;
+}
+
+function buildSessionCheckReport(allResults, totalAccounts) {
+  const byCategory = {
+    working: [],
+    reconnect_required: [],
+    no_role: [],
+    code_invalid_or_expired: [],
+    api_error: [],
+    unknown_error: [],
+  };
+
+  for (const result of allResults) {
+    if (byCategory[result.category]) {
+      byCategory[result.category].push(result.reportLine);
+    }
+  }
+
+  const lines = [
+    'Cookie/session check finished.',
+    '',
+    `Total accounts: ${totalAccounts}`,
+    `Checked game sessions: ${allResults.length}`,
+    '',
+    'OK:',
+    ...(byCategory.working.length > 0 ? byCategory.working : ['- none']),
+    '',
+    'Reconnect required:',
+    ...(byCategory.reconnect_required.length > 0 ? byCategory.reconnect_required : ['- none']),
+    '',
+    'Code invalid or expired:',
+    ...(byCategory.code_invalid_or_expired.length > 0 ? byCategory.code_invalid_or_expired : ['- none']),
+    '',
+    'No role:',
+    ...(byCategory.no_role.length > 0 ? byCategory.no_role : ['- none']),
+    '',
+    'Errors:',
+    ...(
+      [...byCategory.api_error, ...byCategory.unknown_error].length > 0
+        ? [...byCategory.api_error, ...byCategory.unknown_error]
+        : ['- none']
+    ),
+  ];
+
+  return lines;
+}
+
+async function runRedeemerSessionCheck(message, logToFile) {
+  const requester = `${message.author.tag} (${message.author.id})`;
+  logToFile(`Session check requested by ${requester}.`);
+  await listSubscriberRows().catch(() => []);
+
+  const accounts = await listRedeemerAccounts();
+  const accountsToCheck = accounts.filter((account) => (
+    Array.isArray(account.games)
+    && account.games.length > 0
+  ));
+  const uniqueGames = [...new Set(accountsToCheck.flatMap((account) => account.games || []))];
+  const codeByGame = new Map();
+
+  for (const gameKey of uniqueGames) {
+    codeByGame.set(gameKey, await selectSessionCheckCode(gameKey, logToFile));
+  }
+
+  logToFile(`Session check started: accounts=${accountsToCheck.length} concurrency=${SESSION_CHECK_CONCURRENCY}.`);
+
+  const nestedResults = await mapWithConcurrency(accountsToCheck, SESSION_CHECK_CONCURRENCY, async (account, index) => {
+    logToFile(`Session check progress: ${index + 1}/${accountsToCheck.length} account=${account.id}`);
+    try {
+      return await checkSingleAccountSessions(account, codeByGame, logToFile);
+    } catch (error) {
+      logToFile(`Session check account failed: account=${account.id} error=${error.message}`, 'ERROR');
+      const fallbackResult = summarizeGameProbeOutcome({
+        account,
+        gameKey: 'all',
+        error,
+      });
+      await updateRedeemerAccountStatus(account.id, {
+        status: fallbackResult.status,
+        details: fallbackResult.details,
+      }, {
+        lastSessionCheckAt: new Date().toISOString(),
+      }).catch((statusError) => {
+        logToFile(`Session check status update failed: account=${account.id} error=${statusError.message}`, 'ERROR');
+      });
+      return [fallbackResult];
+    }
+  });
+
+  const allResults = nestedResults.flat();
+  const reportLines = buildSessionCheckReport(allResults, accountsToCheck.length);
+  logToFile(`Session check finished: accounts=${accountsToCheck.length} checkedPairs=${allResults.length}.`);
+  logToFile(`Session check summary:\n${reportLines.join('\n')}`);
+  await sendChunkedAdminResponse(message, reportLines);
 }
 
 async function handleSheetAccountsCommand(message, logToFile) {
@@ -359,6 +878,7 @@ async function handleHelpCommand(message) {
     '`!summon <channelId> [genshin|hsr|zzz] [count]` - send the main promo card preview',
     '`!redditpreview <genshin|hsr|zzz> [index]` - send one of the latest Reddit posts into the current channel',
     '`!redeemprobe <accountId> <game> <code> [server]` - run a temporary redeem status probe',
+    '`!check-cookies` / `!check-sessions` - verify all stored HoYoverse sessions for all redeemer accounts',
     '`!add_valid_account <alias> <server> <games...>` - create a connect link for a validation account without linking it to your Discord user',
   ];
 
@@ -537,6 +1057,25 @@ async function handleDailyLoginCommand(message, runDailyLogin, logToFile) {
   }
 }
 
+async function handleCheckSessionsCommand(message, logToFile) {
+  if (runningSessionCheckPromise) {
+    await sendAdminResponse(message, 'Session check is already running.');
+    return;
+  }
+
+  await sendAdminResponse(message, 'Starting cookie/session check for all redeemer accounts...');
+  runningSessionCheckPromise = runRedeemerSessionCheck(message, logToFile)
+    .catch(async (error) => {
+      logToFile(`Session check failed: ${error.message}`, 'ERROR');
+      await sendAdminResponse(message, `Session check failed: ${error.message}`);
+    })
+    .finally(() => {
+      runningSessionCheckPromise = null;
+    });
+
+  await runningSessionCheckPromise;
+}
+
 export async function handleAdminMessageCommand({
   message,
   client,
@@ -600,6 +1139,11 @@ export async function handleAdminMessageCommand({
 
   if (command === '!dailylogin') {
     await handleDailyLoginCommand(message, runDailyLogin, logToFile);
+    return true;
+  }
+
+  if (command === '!check-cookies' || command === '!check-sessions') {
+    await handleCheckSessionsCommand(message, logToFile);
     return true;
   }
 

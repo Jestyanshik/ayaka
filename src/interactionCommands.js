@@ -122,11 +122,12 @@ export async function handleSubscribeInteraction({ interaction, logToFile }) {
   const codeNotificationsZZZ = interaction.options.getBoolean('code_notifications_zzz');
   const autoCheckIn = interaction.options.getBoolean('auto_check_in');
   const autoCodeRedemption = interaction.options.getBoolean('auto_code_redemption');
+  const sessionErrorDm = interaction.options.getBoolean('session_error_dm');
   const currentRow = (await listSubscriberRows()).find((row) => row.userId === interaction.user.id) || null;
-  const hasExplicitOptions = [codeNotificationsGI, codeNotificationsHSR, codeNotificationsZZZ, autoCheckIn, autoCodeRedemption]
+  const hasExplicitOptions = [codeNotificationsGI, codeNotificationsHSR, codeNotificationsZZZ, autoCheckIn, autoCodeRedemption, sessionErrorDm]
     .some((value) => value !== null);
 
-  if (!hasExplicitOptions && !currentRow) {
+  if (false && !hasExplicitOptions && !currentRow) {
     await interaction.editReply({
       content: 'пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ. пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅ /subscribe.',
     });
@@ -135,19 +136,22 @@ export async function handleSubscribeInteraction({ interaction, logToFile }) {
 
   const nextCodeNotificationsGI = codeNotificationsGI !== null
     ? codeNotificationsGI
-    : (currentRow?.codeNotificationsGI ?? false);
+    : (currentRow?.codeNotificationsGI ?? true);
   const nextCodeNotificationsHSR = codeNotificationsHSR !== null
     ? codeNotificationsHSR
-    : (currentRow?.codeNotificationsHSR ?? false);
+    : (currentRow?.codeNotificationsHSR ?? true);
   const nextCodeNotificationsZZZ = codeNotificationsZZZ !== null
     ? codeNotificationsZZZ
-    : (currentRow?.codeNotificationsZZZ ?? false);
+    : (currentRow?.codeNotificationsZZZ ?? true);
   const nextAutoCheckIn = autoCheckIn !== null
     ? autoCheckIn
-    : (currentRow?.autoCheckIn ?? false);
+    : (currentRow?.autoCheckIn ?? true);
   const nextAutoCodeRedemption = autoCodeRedemption !== null
     ? autoCodeRedemption
-    : (currentRow?.autoCodeRedemption ?? false);
+    : (currentRow?.autoCodeRedemption ?? true);
+  const nextSessionErrorDm = sessionErrorDm !== null
+    ? sessionErrorDm
+    : (currentRow?.sessionErrorDm ?? true);
 
   const upsertResult = await upsertSubscriberPreferences(interaction.user.id, username, {
     codeNotificationsGI: nextCodeNotificationsGI ? 'TRUE' : 'FALSE',
@@ -155,6 +159,7 @@ export async function handleSubscribeInteraction({ interaction, logToFile }) {
     codeNotificationsZZZ: nextCodeNotificationsZZZ ? 'TRUE' : 'FALSE',
     autoCheckIn: nextAutoCheckIn ? 'TRUE' : 'FALSE',
     autoCodeRedemption: nextAutoCodeRedemption ? 'TRUE' : 'FALSE',
+    sessionErrorDm: nextSessionErrorDm ? 'TRUE' : 'FALSE',
   });
 
   const needsRedeemerAccount = nextAutoCheckIn || nextAutoCodeRedemption;
@@ -214,6 +219,7 @@ export async function handleSubscribeInteraction({ interaction, logToFile }) {
       `Code_Notifications_ZZZ: ${nextCodeNotificationsZZZ}`,
       `Auto_Check_In: ${nextAutoCheckIn}`,
       `Auto_Code_Redemption: ${nextAutoCodeRedemption}`,
+      `Session_Error_DM: ${nextSessionErrorDm}`,
     ].join('\n') + connectHint + activeCodeBackfillHint,
   });
 
@@ -223,7 +229,7 @@ export async function handleSubscribeInteraction({ interaction, logToFile }) {
     source: 'slash',
     action: 'subscribe',
     target: interaction.channelId,
-    details: `code_notifications_gi=${nextCodeNotificationsGI} | code_notifications_hsr=${nextCodeNotificationsHSR} | code_notifications_zzz=${nextCodeNotificationsZZZ} | auto_check_in=${nextAutoCheckIn} | auto_code_redemption=${nextAutoCodeRedemption}`,
+    details: `code_notifications_gi=${nextCodeNotificationsGI} | code_notifications_hsr=${nextCodeNotificationsHSR} | code_notifications_zzz=${nextCodeNotificationsZZZ} | auto_check_in=${nextAutoCheckIn} | auto_code_redemption=${nextAutoCodeRedemption} | session_error_dm=${nextSessionErrorDm} | explicit=${hasExplicitOptions}`,
   }).catch(() => {});
 
   logToFile(`Subscriber settings updated for ${interaction.user.tag}.`);

@@ -52,6 +52,11 @@ const commands = [
         description: 'Enable automatic code redemption.',
         type: ApplicationCommandOptionType.Boolean,
       },
+      {
+        name: 'session_error_dm',
+        description: 'Enable direct messages about expired HoYoverse sessions.',
+        type: ApplicationCommandOptionType.Boolean,
+      },
     ],
   },
   {

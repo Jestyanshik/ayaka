@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { Client, IntentsBitField, MessageFlags } from 'discord.js';
 import * as CONSTS from './consts.js';
-import { botConfig } from './config.js';
+import { adminConfig, botConfig } from './config.js';
 import { processGameCodes as processGameCodesJob } from './codePosting.js';
 import { handleAdminMessageCommand } from './adminCommands.js';
 import { dispatchInteractionCommand } from './interactionCommands.js';
@@ -19,7 +19,7 @@ import {
 } from './redeemer/autoRedeem.js';
 import { runDailyAutoCheckIn } from './redeemer/autoCheckIn.js';
 
-const MODERATOR_USER_ID = '467396986279034881';
+const DEFAULT_ADMIN_USER_IDS = ['467396986279034881'];
 const MSK_OFFSET_MS = 3 * 60 * 60 * 1000;
 const DAILY_MAINTENANCE_HOUR = 8;
 const DAILY_MAINTENANCE_MINUTE = 0;
@@ -32,6 +32,13 @@ function shorten(value, maxLength = 300) {
   return value.length > maxLength
     ? `${value.slice(0, maxLength - 3)}...`
     : value;
+}
+
+function getAllowedAdminUserIds() {
+  const configured = Array.isArray(adminConfig.allowedUserIds)
+    ? adminConfig.allowedUserIds
+    : [];
+  return configured.length > 0 ? configured : DEFAULT_ADMIN_USER_IDS;
 }
 
 function getNextMoscowDailyRun(now = new Date()) {
@@ -271,7 +278,7 @@ export class DiscordBot {
   }
 
   async handleMessageCreate(message) {
-    if (message.author.bot || message.author.id !== MODERATOR_USER_ID) {
+    if (message.author.bot || !getAllowedAdminUserIds().includes(String(message.author.id || '').trim())) {
       return;
     }
 
@@ -291,6 +298,8 @@ export class DiscordBot {
       '!add_valid_account',
       '!notifycodes',
       '!notifyactivecodes',
+      '!check-cookies',
+      '!check-sessions',
     ].some((command) => lowerContent.startsWith(command));
 
     if (!isAllowedCommand) {

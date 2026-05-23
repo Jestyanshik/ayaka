@@ -92,6 +92,10 @@ export const notificationConfig = {
   adminDmUserIds: parseCsvEnv(process.env.ADMIN_DM_USER_IDS),
 };
 
+export const adminConfig = {
+  allowedUserIds: parseCsvEnv(process.env.ADMIN_USER_IDS || process.env.ADMIN_DM_USER_IDS),
+};
+
 export const logViewerConfig = {
   enabled: process.env.LOG_VIEWER_ENABLED === 'true',
   path: process.env.LOG_VIEWER_PATH || '/logs',

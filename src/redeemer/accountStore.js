@@ -134,6 +134,7 @@ function normalizeSheetAccountRow(row) {
     connectedAt: row.addedAt || '',
     lastSessionSaveAt: row.updatedAt || row.lastLoginAt || '',
     lastRedeemAttemptAt: row.lastRedeemAttemptAt || '',
+    lastSessionCheckAt: row.lastSessionCheckAt || '',
     accountStatus: normalizeAccountStatus(row.accountStatus, ''),
     accountStatusDetails: normalizeAccountStatusDetails(row.accountStatusDetails, ''),
     createdAt: row.addedAt || '',
@@ -159,6 +160,7 @@ function mergeAccountFromSheet(sheetAccount, fallbackAccount) {
     connectedAt: sheetAccount.connectedAt || fallbackAccount?.connectedAt || fallbackAccount?.createdAt || '',
     lastSessionSaveAt: sheetAccount.lastSessionSaveAt || fallbackAccount?.lastSessionSaveAt || fallbackAccount?.lastLoginAt || fallbackAccount?.updatedAt || '',
     lastRedeemAttemptAt: sheetAccount.lastRedeemAttemptAt || fallbackAccount?.lastRedeemAttemptAt || '',
+    lastSessionCheckAt: sheetAccount.lastSessionCheckAt || fallbackAccount?.lastSessionCheckAt || '',
     accountStatus: normalizeAccountStatus(sheetAccount.accountStatus, fallbackAccount?.accountStatus || ''),
     accountStatusDetails: normalizeAccountStatusDetails(sheetAccount.accountStatusDetails, fallbackAccount?.accountStatusDetails || ''),
     createdAt: sheetAccount.createdAt || fallbackAccount?.createdAt || '',
@@ -224,6 +226,7 @@ async function migrateMissingSessionsFromLegacySheet(data) {
       account.connectedAt = account.connectedAt || legacy.createdAt;
       account.lastSessionSaveAt = account.lastSessionSaveAt || legacy.updatedAt || legacy.lastLoginAt;
       account.lastRedeemAttemptAt = account.lastRedeemAttemptAt || legacy.lastRedeemAttemptAt || '';
+      account.lastSessionCheckAt = account.lastSessionCheckAt || legacy.lastSessionCheckAt || '';
       account.accountStatus = normalizeAccountStatus(account.accountStatus, legacy.accountStatus || '');
       account.accountStatusDetails = normalizeAccountStatusDetails(account.accountStatusDetails, legacy.accountStatusDetails || '');
       account.createdAt = account.createdAt || legacy.createdAt;
@@ -311,6 +314,7 @@ function mergeAccountRecord(current, updates) {
     connectedAt: pickLatestTimeValue(current?.connectedAt || current?.createdAt || '', updates?.connectedAt || ''),
     lastSessionSaveAt: pickLatestTimeValue(current?.lastSessionSaveAt || current?.lastLoginAt || current?.updatedAt || '', updates?.lastSessionSaveAt || ''),
     lastRedeemAttemptAt: pickLatestTimeValue(current?.lastRedeemAttemptAt || '', updates?.lastRedeemAttemptAt || ''),
+    lastSessionCheckAt: pickLatestTimeValue(current?.lastSessionCheckAt || '', updates?.lastSessionCheckAt || ''),
     updatedAt: pickLatestTimeValue(current?.updatedAt || '', updates?.updatedAt || nowIso()),
     createdAt: current?.createdAt || updates?.createdAt || '',
     accountStatus: Object.prototype.hasOwnProperty.call(updates || {}, 'accountStatus')
@@ -371,6 +375,7 @@ function mapSheetAccount(row) {
     connectedAt: row.connectedAt || row.createdAt || '',
     lastSessionSaveAt: row.lastSessionSaveAt || row.lastLoginAt || row.updatedAt || '',
     lastRedeemAttemptAt: row.lastRedeemAttemptAt || '',
+    lastSessionCheckAt: row.lastSessionCheckAt || '',
     accountStatus: normalizeAccountStatus(row.accountStatus, ''),
     accountStatusDetails: normalizeAccountStatusDetails(row.accountStatusDetails, ''),
     createdAt: row.createdAt || '',
@@ -544,6 +549,7 @@ export async function upsertRedeemerAccount({
       connectedAt: storageState ? timestamp : (existing?.connectedAt || existing?.createdAt || ''),
       lastSessionSaveAt: storageState ? timestamp : (existing?.lastSessionSaveAt || existing?.lastLoginAt || existing?.updatedAt || ''),
       lastRedeemAttemptAt: existing?.lastRedeemAttemptAt || '',
+      lastSessionCheckAt: existing?.lastSessionCheckAt || '',
       accountStatus: normalizeAccountStatus(accountStatus, storageState ? 'working' : (existing?.accountStatus || '')),
       accountStatusDetails: storageState
         ? ''
