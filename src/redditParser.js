@@ -7,6 +7,13 @@ import { promisify } from 'node:util';
 import { EmbedBuilder } from 'discord.js';
 import { sendErrorReport } from './discordClient.js';
 import { files, pythonBin } from './config.js';
+import {
+  commitRedditPost,
+  markRedditPostFailed,
+  markRedditPostTooLarge,
+  migrateLegacyRedditSeenIds,
+  reserveRedditPost,
+} from './redditPostStore.js';
 
 const MAX_DISCORD_ATTACHMENTS = 10;
 const REDDIT_FETCH_LIMIT = 10;
@@ -1322,8 +1329,38 @@ export async function previewRecentRedditPost(client, gameKey, targetChannelId, 
   };
 }
 
+function isRequestEntityTooLargeError(error) {
+  const message = String(error?.message || error || '').toLowerCase();
+  return message.includes('request entity too large')
+    || message.includes('payload too large')
+    || error?.status === 413
+    || error?.code === 413;
+}
+
+async function sendPostToChannelTextOnly(channel, post) {
+  const preparedPost = await enrichPostMediaFromHtml(post);
+  const content = buildPostContent(preparedPost);
+  await channel.send({
+    content,
+    embeds: [buildPostEmbed(preparedPost, [])],
+  });
+
+  const lightweightLinks = [];
+  if (preparedPost.videoUrl) {
+    lightweightLinks.push(`[Open vxreddit player: ${preparedPost.title.slice(0, 180)}](https://www.vxreddit.com${preparedPost.permalink})`);
+  }
+  if (preparedPost.youtubeUrl) {
+    lightweightLinks.push(`[Open YouTube video: ${preparedPost.title.slice(0, 180)}](${preparedPost.youtubeUrl})`);
+  }
+
+  for (const link of lightweightLinks) {
+    await channel.send({ content: link });
+  }
+
+  await channel.send({ content: '# -----------------------------------------' });
+}
+
 function createSubredditPoller({ client, subreddit, channelId, lastPostIds }) {
-  const sentIds = lastPostIds[subreddit] || (lastPostIds[subreddit] = {});
   let pollInProgress = false;
 
   return async function pollSubreddit() {
@@ -1338,13 +1375,6 @@ function createSubredditPoller({ client, subreddit, channelId, lastPostIds }) {
       const posts = getPostsInPostingOrder(await fetchSubredditNewPosts(subreddit));
       console.log(`[${subreddit}] Loaded ${posts.length} posts`);
 
-      const newPosts = posts.filter((post) => !sentIds[post.id]);
-      console.log(`[${subreddit}] New posts to send: ${newPosts.length}`);
-
-      if (newPosts.length === 0) {
-        return;
-      }
-
       const channel = await client.channels.fetch(channelId).catch((error) => {
         console.error(`[${subreddit}] Failed to fetch channel: ${error.message}`);
         return null;
@@ -1354,14 +1384,71 @@ function createSubredditPoller({ client, subreddit, channelId, lastPostIds }) {
         return;
       }
 
-      for (const post of newPosts) {
+      let newPostsCount = 0;
+      for (const post of posts) {
+        const reservation = await reserveRedditPost({
+          subreddit,
+          postId: post.id,
+          permalink: post.permalink,
+          title: post.title,
+        }).catch((error) => {
+          console.error(`[${subreddit}] Reserve error for ${post.id}: ${error.message}`);
+          return null;
+        });
+
+        if (!reservation) {
+          continue;
+        }
+
+        if (reservation.duplicate) {
+          console.log(`[${subreddit}] Duplicate skip: postId=${post.id} title=${post.title} reason=${reservation.reason || 'duplicate_reddit_post'}`);
+          continue;
+        }
+
+        newPostsCount += 1;
         try {
           await sendPostToChannel(channel, post);
-          sentIds[post.id] = true;
+          await commitRedditPost({
+            subreddit,
+            postId: post.id,
+            reservationId: reservation.reservationId,
+          });
+          lastPostIds[subreddit] = lastPostIds[subreddit] || {};
+          lastPostIds[subreddit][post.id] = true;
           await saveLastPosts(lastPostIds);
           console.log(`[${subreddit}] Sent post: ${post.title}`);
         } catch (error) {
           console.error(`[${subreddit}] Send error: ${error.message}`);
+          if (isRequestEntityTooLargeError(error)) {
+            console.warn(`[${subreddit}] Too large: postId=${post.id} title=${post.title} reason=request_entity_too_large fallback=text_only`);
+            try {
+              await sendPostToChannelTextOnly(channel, post);
+              await commitRedditPost({
+                subreddit,
+                postId: post.id,
+                reservationId: reservation.reservationId,
+              });
+              lastPostIds[subreddit] = lastPostIds[subreddit] || {};
+              lastPostIds[subreddit][post.id] = true;
+              await saveLastPosts(lastPostIds);
+              console.log(`[${subreddit}] Fallback sent: postId=${post.id} title=${post.title} fallback=text_only`);
+            } catch (fallbackError) {
+              await markRedditPostTooLarge({
+                subreddit,
+                postId: post.id,
+                reservationId: reservation.reservationId,
+                error: fallbackError.message || error.message,
+              });
+              console.warn(`[${subreddit}] Fallback skipped: postId=${post.id} title=${post.title} reason=request_entity_too_large fallback=failed_too_large`);
+            }
+          } else {
+            await markRedditPostFailed({
+              subreddit,
+              postId: post.id,
+              reservationId: reservation.reservationId,
+              error: error.message,
+            });
+          }
           sendErrorReport(`[${subreddit}] Send error: ${error.stack || error.message}`, {
             title: 'Reddit poster send error',
             fileName: 'reddit-poster-send-error.txt',
@@ -1370,6 +1457,7 @@ function createSubredditPoller({ client, subreddit, channelId, lastPostIds }) {
 
         await sleep(POST_SEND_DELAY_MS);
       }
+      console.log(`[${subreddit}] New posts to send: ${newPostsCount}`);
     } catch (error) {
       console.error(`[${subreddit}] Reddit fetch error: ${error.message}`);
       sendErrorReport(`[${subreddit}] Reddit fetch error: ${error.stack || error.message}`, {
@@ -1387,6 +1475,9 @@ export function startRedditPoster(client) {
     console.log(`Reddit poster started for ${client.user.tag}`);
 
     const lastPostIds = loadLastPosts();
+    void migrateLegacyRedditSeenIds(lastPostIds).catch((error) => {
+      console.error(`Failed to migrate legacy reddit seen ids: ${error.message}`);
+    });
 
     for (const target of SUBREDDIT_TARGETS) {
       const pollSubreddit = createSubredditPoller({

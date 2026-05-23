@@ -56,6 +56,7 @@ export const files = {
   parserScript: resolveFromRoot('src', 'code_parser.pyw'),
   mediaFolder: resolveEnvPath(process.env.REDDIT_MEDIA_FOLDER, resolveFromRoot('storage', 'reddit-media')),
   lastPosts: resolveEnvPath(process.env.REDDIT_LAST_POSTS_FILE, resolveFromRoot('storage', 'last_posts.json')),
+  processedRedditPosts: resolveEnvPath(process.env.PROCESSED_REDDIT_POSTS_FILE, resolveFromRoot('storage', 'processed-reddit-posts.json')),
   googleSheetsState: resolveEnvPath(process.env.GOOGLE_SHEETS_STATE_FILE, resolveFromRoot('storage', 'google_sheets.json')),
   redeemerAccounts: resolveEnvPath(process.env.REDEEMER_ACCOUNTS_FILE, resolveFromRoot('storage', 'redeemer', 'accounts.json')),
   redeemerConnectRequests: resolveEnvPath(process.env.REDEEMER_CONNECT_REQUESTS_FILE, resolveFromRoot('storage', 'redeemer', 'connect_requests.json')),
