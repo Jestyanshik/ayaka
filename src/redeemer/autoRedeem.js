@@ -13,8 +13,15 @@ import {
   UpdateCodeValidationZZZ,
 } from '../database.js';
 import { listSubscriberRows } from '../subscribers.js';
+import { normalizeCodeValue } from '../codeIdentity.js';
 import { listRedeemerAccounts } from './accountStore.js';
 import { markRedeemerAccountIssue, markRedeemerAccountWorking } from './accountStatus.js';
+import {
+  buildRetryAfterAt,
+  checkAutoRedeemAttempt,
+  resolveAutoRedeemAttemptStatus,
+  saveAutoRedeemAttempt,
+} from './autoRedeemAttemptStore.js';
 import {
   extractCooldownSeconds,
   redeemGenshinCodeDirect,
@@ -129,6 +136,132 @@ function isLiveCodeClassification(classification) {
 
 function shouldRetryWithAnotherValidationAccount(classification) {
   return normalizeStatus(classification) === 'not_authenticated';
+}
+
+function getRetryDelayMsForClassification(classification) {
+  const normalized = normalizeStatus(classification);
+  if (normalized === 'network_timeout') {
+    return 30 * 60 * 1000;
+  }
+
+  if (normalized === 'api_error' || normalized === 'unknown_error') {
+    return 60 * 60 * 1000;
+  }
+
+  return 45 * 60 * 1000;
+}
+
+function classifyThrownAutoRedeemError(error) {
+  const message = String(error?.message || '').trim();
+  const normalizedMessage = message.toLowerCase();
+  if (
+    normalizedMessage.includes('timeout')
+    || normalizedMessage.includes('timed out')
+    || normalizedMessage.includes('etimedout')
+  ) {
+    return 'network_timeout';
+  }
+
+  if (
+    normalizedMessage.includes('econnreset')
+    || normalizedMessage.includes('econnrefused')
+    || normalizedMessage.includes('enotfound')
+    || normalizedMessage.includes('eai_again')
+    || normalizedMessage.includes('network')
+  ) {
+    return 'api_error';
+  }
+
+  return 'unknown_error';
+}
+
+async function executeAutoRedeemAttempt({
+  gameKey,
+  gameType,
+  account,
+  code,
+  logPrefix,
+  logToFile = () => {},
+}) {
+  const normalizedCode = normalizeCodeValue(code);
+  const dedupeCheck = await checkAutoRedeemAttempt(gameKey, normalizedCode, account.id);
+  if (dedupeCheck.skip) {
+    const classification = dedupeCheck.entry?.classification || 'unknown';
+    logToFile(
+      `Skipped auto-redeem duplicate: code=${normalizedCode} account=${account.id} classification=${classification}`,
+    );
+    return {
+      skipped: true,
+      result: {
+        classification,
+        retcode: dedupeCheck.entry?.retcode ?? null,
+        sessionVerified: classification !== 'not_authenticated',
+        result: {
+          text: dedupeCheck.entry?.text || '',
+        },
+      },
+    };
+  }
+
+  const onStep = (message) => {
+    logToFile(`${logPrefix}: code=${code} account=${account.id} | ${message}`);
+  };
+
+  try {
+    let result;
+    if (gameType === CONSTS.Games.Genshin_Impact) {
+      result = await redeemGenshinCodeWithCooldownRetry({
+        accountId: account.id,
+        code,
+        onStep,
+        logToFile,
+      });
+    } else {
+      result = await redeemCodeWithCooldownRetry({
+        gameType,
+        accountId: account.id,
+        code,
+        server: account.server || '',
+        onStep,
+        logToFile,
+      });
+    }
+
+    const classification = normalizeStatus(result.classification) || 'unknown_error';
+    const status = resolveAutoRedeemAttemptStatus(classification);
+    await saveAutoRedeemAttempt({
+      game: gameKey,
+      code: normalizedCode,
+      originalCode: code,
+      accountId: account.id,
+      classification,
+      retcode: result.retcode ?? null,
+      text: result.result?.text || '',
+      status,
+      retryAfterAt: status === 'retryable'
+        ? buildRetryAfterAt(getRetryDelayMsForClassification(classification))
+        : '',
+    });
+
+    return {
+      skipped: false,
+      result,
+    };
+  } catch (error) {
+    const classification = classifyThrownAutoRedeemError(error);
+    await saveAutoRedeemAttempt({
+      game: gameKey,
+      code: normalizedCode,
+      originalCode: code,
+      accountId: account.id,
+      classification,
+      retcode: null,
+      text: error.message,
+      status: resolveAutoRedeemAttemptStatus(classification),
+      retryAfterAt: buildRetryAfterAt(getRetryDelayMsForClassification(classification)),
+    });
+    throw error;
+  }
 }
 
 async function runSheetSyncSafely(label, task, logToFile = () => {}) {
@@ -392,27 +525,16 @@ async function runValidationAttempt({
   logPrefix,
   logToFile = () => {},
 }) {
-  const onStep = (message) => {
-    logToFile(`${logPrefix}: code=${code} account=${account.id} | ${message}`);
-  };
-
-  if (gameType === CONSTS.Games.Genshin_Impact) {
-    return redeemGenshinCodeWithCooldownRetry({
-      accountId: account.id,
-      code,
-      onStep,
-      logToFile,
-    });
-  }
-
-  return redeemCodeWithCooldownRetry({
+  const attempt = await executeAutoRedeemAttempt({
+    gameKey: getGameKey(gameType),
     gameType,
-    accountId: account.id,
+    account,
     code,
-    server: account.server || '',
-    onStep,
     logToFile,
+    logPrefix,
   });
+
+  return attempt.result;
 }
 
 async function findValidationAttempt({
@@ -569,12 +691,13 @@ async function processGenshinRows(rows, logToFile = () => {}) {
 
     for (const account of orderedAccounts) {
       try {
-        const redeemResult = await redeemGenshinCodeDirect({
-          accountId: account.id,
+        const { result: redeemResult } = await executeAutoRedeemAttempt({
+          gameKey: 'genshin',
+          gameType: CONSTS.Games.Genshin_Impact,
+          account,
           code: row.code,
-          onStep: (message) => {
-            logToFile(`Auto-redeem step: code=${row.code} account=${account.id} | ${message}`);
-          },
+          logToFile,
+          logPrefix: 'Auto-redeem step',
         });
 
         redeemResults.push({
@@ -761,13 +884,13 @@ export async function prepareGenshinRowsForPublication(rows, logToFile = () => {
 
     for (const account of otherAccounts) {
       try {
-        const redeemResult = await redeemGenshinCodeWithCooldownRetry({
-          accountId: account.id,
+        const { result: redeemResult } = await executeAutoRedeemAttempt({
+          gameKey: 'genshin',
+          gameType: CONSTS.Games.Genshin_Impact,
+          account,
           code: row.code,
-          onStep: (message) => {
-            logToFile(`Auto-redeem step: code=${row.code} account=${account.id} | ${message}`);
-          },
           logToFile,
+          logPrefix: 'Auto-redeem step',
         });
 
         await syncRedeemerAccountHealth(account, 'genshin', redeemResult, logToFile);
@@ -864,15 +987,13 @@ async function prepareDirectRowsForPublication(gameType, rows, logToFile = () =>
 
     for (const account of otherAccounts) {
       try {
-        const redeemResult = await redeemCodeWithCooldownRetry({
+        const { result: redeemResult } = await executeAutoRedeemAttempt({
+          gameKey,
           gameType,
-          accountId: account.id,
+          account,
           code: row.code,
-          server: account.server || '',
-          onStep: (message) => {
-            logToFile(`Auto-redeem step: code=${row.code} account=${account.id} | ${message}`);
-          },
           logToFile,
+          logPrefix: 'Auto-redeem step',
         });
 
         await syncRedeemerAccountHealth(account, gameKey, redeemResult, logToFile);

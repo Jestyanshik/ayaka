@@ -4,6 +4,7 @@ import { files } from '../config.js';
 import { logToFile } from '../logger.js';
 import {
   ListRedeemerAccounts,
+  PatchRedeemerAccountsSheet,
   ReadLegacyRedeemerAccountSessions,
   ReplaceRedeemerAccountsSheet,
 } from '../database.js';
@@ -54,6 +55,20 @@ function sanitizeAccountId(accountId) {
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/gu, '-')
     .replace(/^-+|-+$/gu, '');
+}
+
+function normalizeTimestampValue(value) {
+  const normalized = String(value || '').trim();
+  if (!normalized) {
+    return '';
+  }
+
+  const parsed = Date.parse(normalized);
+  if (!Number.isFinite(parsed)) {
+    return normalized;
+  }
+
+  return new Date(parsed).toISOString();
 }
 
 async function ensureRedeemerStorage() {
@@ -123,7 +138,7 @@ function isUsableHydratedAccount(account) {
 
 function normalizeSheetAccountRow(row) {
   return {
-    id: row.accountId || '',
+    id: sanitizeAccountId(row.accountId),
     ownerUserId: row.discordId || '',
     ownerUserTag: row.discordUsername || '',
     label: row.accountId || '',
@@ -132,15 +147,15 @@ function normalizeSheetAccountRow(row) {
     hoyoverseAccountName: row.hoyoverseAccountName || '',
     hoyoverseAccountId: '',
     sessionStateEnc: row.sessionStateEnc || '',
-    connectedAt: row.addedAt || '',
-    lastSessionSaveAt: row.updatedAt || row.lastLoginAt || '',
-    lastRedeemAttemptAt: row.lastRedeemAttemptAt || '',
-    lastSessionCheckAt: row.lastSessionCheckAt || '',
+    connectedAt: normalizeTimestampValue(row.addedAt),
+    lastSessionSaveAt: normalizeTimestampValue(row.updatedAt || row.lastLoginAt || ''),
+    lastRedeemAttemptAt: normalizeTimestampValue(row.lastRedeemAttemptAt),
+    lastSessionCheckAt: normalizeTimestampValue(row.lastSessionCheckAt),
     accountStatus: normalizeAccountStatus(row.accountStatus, ''),
     accountStatusDetails: normalizeAccountStatusDetails(row.accountStatusDetails, ''),
-    createdAt: row.addedAt || '',
-    updatedAt: row.updatedAt || '',
-    lastLoginAt: row.lastLoginAt || '',
+    createdAt: normalizeTimestampValue(row.addedAt),
+    updatedAt: normalizeTimestampValue(row.updatedAt),
+    lastLoginAt: normalizeTimestampValue(row.lastLoginAt),
   };
 }
 
@@ -149,7 +164,7 @@ function mergeAccountFromSheet(sheetAccount, fallbackAccount) {
   const fallbackGames = normalizeGames(fallbackAccount?.games);
 
   return {
-    id: sheetAccount.id,
+    id: sanitizeAccountId(sheetAccount.id || fallbackAccount?.id || ''),
     ownerUserId: sheetAccount.ownerUserId || fallbackAccount?.ownerUserId || '',
     ownerUserTag: sheetAccount.ownerUserTag || fallbackAccount?.ownerUserTag || '',
     label: fallbackAccount?.label || sheetAccount.label || sheetAccount.id,
@@ -158,15 +173,33 @@ function mergeAccountFromSheet(sheetAccount, fallbackAccount) {
     hoyoverseAccountName: fallbackAccount?.hoyoverseAccountName || sheetAccount.hoyoverseAccountName || '',
     hoyoverseAccountId: fallbackAccount?.hoyoverseAccountId || '',
     sessionStateEnc: fallbackAccount?.sessionStateEnc || sheetAccount.sessionStateEnc || '',
-    connectedAt: sheetAccount.connectedAt || fallbackAccount?.connectedAt || fallbackAccount?.createdAt || '',
-    lastSessionSaveAt: sheetAccount.lastSessionSaveAt || fallbackAccount?.lastSessionSaveAt || fallbackAccount?.lastLoginAt || fallbackAccount?.updatedAt || '',
-    lastRedeemAttemptAt: sheetAccount.lastRedeemAttemptAt || fallbackAccount?.lastRedeemAttemptAt || '',
-    lastSessionCheckAt: sheetAccount.lastSessionCheckAt || fallbackAccount?.lastSessionCheckAt || '',
+    connectedAt: pickLatestTimeValue(
+      fallbackAccount?.connectedAt || fallbackAccount?.createdAt || '',
+      sheetAccount.connectedAt || '',
+    ),
+    lastSessionSaveAt: pickLatestTimeValue(
+      fallbackAccount?.lastSessionSaveAt || fallbackAccount?.lastLoginAt || fallbackAccount?.updatedAt || '',
+      sheetAccount.lastSessionSaveAt || '',
+    ),
+    lastRedeemAttemptAt: pickLatestTimeValue(
+      fallbackAccount?.lastRedeemAttemptAt || '',
+      sheetAccount.lastRedeemAttemptAt || '',
+    ),
+    lastSessionCheckAt: pickLatestTimeValue(
+      fallbackAccount?.lastSessionCheckAt || '',
+      sheetAccount.lastSessionCheckAt || '',
+    ),
     accountStatus: normalizeAccountStatus(sheetAccount.accountStatus, fallbackAccount?.accountStatus || ''),
     accountStatusDetails: normalizeAccountStatusDetails(sheetAccount.accountStatusDetails, fallbackAccount?.accountStatusDetails || ''),
-    createdAt: sheetAccount.createdAt || fallbackAccount?.createdAt || '',
-    updatedAt: sheetAccount.updatedAt || fallbackAccount?.updatedAt || sheetAccount.lastLoginAt || fallbackAccount?.lastLoginAt || '',
-    lastLoginAt: sheetAccount.lastLoginAt || fallbackAccount?.lastLoginAt || fallbackAccount?.updatedAt || '',
+    createdAt: pickLatestTimeValue(fallbackAccount?.createdAt || '', sheetAccount.createdAt || ''),
+    updatedAt: pickLatestTimeValue(
+      fallbackAccount?.updatedAt || fallbackAccount?.lastLoginAt || '',
+      sheetAccount.updatedAt || sheetAccount.lastLoginAt || '',
+    ),
+    lastLoginAt: pickLatestTimeValue(
+      fallbackAccount?.lastLoginAt || fallbackAccount?.updatedAt || '',
+      sheetAccount.lastLoginAt || '',
+    ),
   };
 }
 
@@ -304,22 +337,30 @@ async function releaseAccountsLock() {
 }
 
 function toTimeMs(value) {
-  const parsed = Date.parse(String(value || '').trim());
+  const parsed = Date.parse(normalizeTimestampValue(value));
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
 function pickLatestTimeValue(currentValue, incomingValue) {
-  if (!incomingValue) {
-    return currentValue || '';
+  const normalizedCurrentValue = normalizeTimestampValue(currentValue);
+  const normalizedIncomingValue = normalizeTimestampValue(incomingValue);
+  if (!normalizedIncomingValue) {
+    return normalizedCurrentValue || '';
   }
 
-  if (!currentValue) {
-    return incomingValue || '';
+  if (!normalizedCurrentValue) {
+    return normalizedIncomingValue || '';
   }
 
-  return toTimeMs(incomingValue) >= toTimeMs(currentValue)
-    ? incomingValue
-    : currentValue;
+  const currentMs = toTimeMs(normalizedCurrentValue);
+  const incomingMs = toTimeMs(normalizedIncomingValue);
+  if (currentMs === 0 && incomingMs === 0) {
+    return normalizedCurrentValue;
+  }
+
+  return incomingMs >= currentMs
+    ? normalizedIncomingValue
+    : normalizedCurrentValue;
 }
 
 function mergeAccountRecord(current, updates) {
@@ -368,6 +409,39 @@ async function persistAccountsWithBestEffort(data) {
   }
 }
 
+async function patchAccountsWithBestEffort(accountPatches) {
+  try {
+    await PatchRedeemerAccountsSheet(accountPatches);
+  } catch (error) {
+    logToFile(`[sheet-sync] Failed to patch redeemer_accounts: ${error.message}`, 'ERROR').catch(() => {});
+  }
+}
+
+function buildRedeemerAccountSheetPatch(updates) {
+  const patch = {};
+  const allowedKeys = [
+    'ownerUserId',
+    'ownerUserTag',
+    'games',
+    'server',
+    'sessionStateEnc',
+    'connectedAt',
+    'lastSessionSaveAt',
+    'lastRedeemAttemptAt',
+    'lastSessionCheckAt',
+    'accountStatus',
+    'accountStatusDetails',
+  ];
+
+  for (const key of allowedKeys) {
+    if (Object.prototype.hasOwnProperty.call(updates || {}, key)) {
+      patch[key] = updates[key];
+    }
+  }
+
+  return patch;
+}
+
 export function buildSessionFilePath(accountId) {
   const normalizedAccountId = sanitizeAccountId(accountId);
   if (!normalizedAccountId) {
@@ -379,21 +453,21 @@ export function buildSessionFilePath(accountId) {
 
 function mapSheetAccount(row) {
   return {
-    id: row.id,
+    id: sanitizeAccountId(row.id),
     ownerUserId: row.ownerUserId || '',
     ownerUserTag: row.ownerUserTag || '',
     label: row.label || row.id,
     games: Array.isArray(row.games) ? row.games : [],
     server: row.server || '',
-    connectedAt: row.connectedAt || row.createdAt || '',
-    lastSessionSaveAt: row.lastSessionSaveAt || row.lastLoginAt || row.updatedAt || '',
-    lastRedeemAttemptAt: row.lastRedeemAttemptAt || '',
-    lastSessionCheckAt: row.lastSessionCheckAt || '',
+    connectedAt: normalizeTimestampValue(row.connectedAt || row.createdAt || ''),
+    lastSessionSaveAt: normalizeTimestampValue(row.lastSessionSaveAt || row.lastLoginAt || row.updatedAt || ''),
+    lastRedeemAttemptAt: normalizeTimestampValue(row.lastRedeemAttemptAt || ''),
+    lastSessionCheckAt: normalizeTimestampValue(row.lastSessionCheckAt || ''),
     accountStatus: normalizeAccountStatus(row.accountStatus, ''),
     accountStatusDetails: normalizeAccountStatusDetails(row.accountStatusDetails, ''),
-    createdAt: row.createdAt || '',
-    updatedAt: row.updatedAt || '',
-    lastLoginAt: row.lastLoginAt || '',
+    createdAt: normalizeTimestampValue(row.createdAt || ''),
+    updatedAt: normalizeTimestampValue(row.updatedAt || ''),
+    lastLoginAt: normalizeTimestampValue(row.lastLoginAt || ''),
     sessionStateEnc: row.sessionStateEnc || '',
     hoyoverseAccountName: row.hoyoverseAccountName || '',
     hoyoverseAccountId: row.hoyoverseAccountId || '',
@@ -645,6 +719,7 @@ export async function updateRedeemerAccountsByPredicate(predicate, updater) {
   const mutation = await runRedeemerMutation(async () => {
     const fallback = await hydrateAccountsFromSheetIfNeeded(await readFallbackAccountsFile());
     let changed = false;
+    const accountPatches = [];
 
     fallback.accounts = fallback.accounts.map((account) => {
       const mappedAccount = mapSheetAccount(account);
@@ -658,7 +733,15 @@ export async function updateRedeemerAccountsByPredicate(predicate, updater) {
       }
 
       changed = true;
-      return mergeAccountRecord(account, updates);
+      const mergedAccount = mergeAccountRecord(account, updates);
+      const patch = buildRedeemerAccountSheetPatch(updates);
+      if (Object.keys(patch).length > 0) {
+        accountPatches.push({
+          accountId: mergedAccount.id,
+          patch,
+        });
+      }
+      return mergedAccount;
     });
 
     if (changed) {
@@ -668,10 +751,11 @@ export async function updateRedeemerAccountsByPredicate(predicate, updater) {
     return {
       changed,
       syncData: changed ? fallback : null,
+      accountPatches,
     };
   });
-  if (mutation.syncData) {
-    await persistAccountsWithBestEffort(mutation.syncData);
+  if (mutation.accountPatches?.length > 0) {
+    await patchAccountsWithBestEffort(mutation.accountPatches);
   }
   return mutation.changed;
 }
@@ -711,7 +795,49 @@ export async function markRedeemerAccountLastRedeemAttempt(accountId, attemptedA
   return updateRedeemerAccountsByPredicate(
     (account) => account.id === normalizedAccountId,
     () => ({
-      lastRedeemAttemptAt: attemptedAt,
+      lastRedeemAttemptAt: normalizeTimestampValue(attemptedAt),
+    }),
+  );
+}
+
+export async function markRedeemerAccountLastSessionCheck(accountId, checkedAt = nowIso()) {
+  const normalizedAccountId = sanitizeAccountId(accountId);
+  if (!normalizedAccountId) {
+    return false;
+  }
+
+  return updateRedeemerAccountsByPredicate(
+    (account) => account.id === normalizedAccountId,
+    () => ({
+      lastSessionCheckAt: normalizeTimestampValue(checkedAt),
+    }),
+  );
+}
+
+export async function updateRedeemerAccountLastSessionSave(accountId, savedAt = nowIso()) {
+  const normalizedAccountId = sanitizeAccountId(accountId);
+  if (!normalizedAccountId) {
+    return false;
+  }
+
+  return updateRedeemerAccountsByPredicate(
+    (account) => account.id === normalizedAccountId,
+    () => ({
+      lastSessionSaveAt: normalizeTimestampValue(savedAt),
+    }),
+  );
+}
+
+export async function updateRedeemerAccountConnectedAt(accountId, connectedAt = nowIso()) {
+  const normalizedAccountId = sanitizeAccountId(accountId);
+  if (!normalizedAccountId) {
+    return false;
+  }
+
+  return updateRedeemerAccountsByPredicate(
+    (account) => account.id === normalizedAccountId,
+    () => ({
+      connectedAt: normalizeTimestampValue(connectedAt),
     }),
   );
 }

@@ -61,6 +61,7 @@ export const files = {
   redeemerAccounts: resolveEnvPath(process.env.REDEEMER_ACCOUNTS_FILE, resolveFromRoot('storage', 'redeemer', 'accounts.json')),
   redeemerConnectRequests: resolveEnvPath(process.env.REDEEMER_CONNECT_REQUESTS_FILE, resolveFromRoot('storage', 'redeemer', 'connect_requests.json')),
   redeemerSessionsDir: resolveEnvPath(process.env.REDEEMER_SESSIONS_DIR, resolveFromRoot('storage', 'redeemer', 'sessions')),
+  autoRedeemAttempts: resolveEnvPath(process.env.AUTO_REDEEM_ATTEMPTS_FILE, resolveFromRoot('storage', 'redeemer', 'auto-redeem-attempts.json')),
 };
 
 export const pythonBin = process.env.PYTHON_BIN

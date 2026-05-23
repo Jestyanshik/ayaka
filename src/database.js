@@ -52,6 +52,7 @@ let driveClientPromise;
 let spreadsheetIdPromise;
 let sheetsReadyPromise;
 let sheetsStateWriteQueue = Promise.resolve();
+let redeemerAccountRowsCache = null;
 const GOOGLE_RETRYABLE_STATUS_CODES = new Set([429, 500, 502, 503, 504]);
 const GOOGLE_RETRYABLE_ERROR_CODES = new Set([
   'ECONNRESET',
@@ -1836,7 +1837,7 @@ async function getRedeemerAccountRows() {
       const hasSessionCheckColumn = row.length >= 12;
       return {
         rowNumber: index + 2,
-        accountId: row[0]?.trim() || '',
+        accountId: normalizeRedeemerSheetAccountId(row[0]),
         discordUsername: row[1]?.trim() || '',
         discordId: row[2]?.trim() || '',
         hoyoverseAccountName: '',
@@ -1860,7 +1861,7 @@ async function getRedeemerAccountRows() {
         : row[8]?.trim() || '';
       return {
         rowNumber: index + 2,
-        accountId: row[0]?.trim() || '',
+        accountId: normalizeRedeemerSheetAccountId(row[0]),
         discordUsername: row[1]?.trim() || '',
         discordId: row[2]?.trim() || '',
         hoyoverseAccountName: row[3]?.trim() || '',
@@ -1897,6 +1898,30 @@ async function getRedeemerAccountRows() {
   }).filter((row) => row.discordId || row.accountId);
 }
 
+function cloneRedeemerAccountRows(rows) {
+  return (Array.isArray(rows) ? rows : []).map((row) => ({ ...row }));
+}
+
+function setRedeemerAccountRowsCache(rows) {
+  redeemerAccountRowsCache = {
+    rows: cloneRedeemerAccountRows(rows),
+  };
+}
+
+function invalidateRedeemerAccountRowsCache() {
+  redeemerAccountRowsCache = null;
+}
+
+async function getRedeemerAccountRowsCached({ forceRefresh = false } = {}) {
+  if (!forceRefresh && redeemerAccountRowsCache?.rows) {
+    return cloneRedeemerAccountRows(redeemerAccountRowsCache.rows);
+  }
+
+  const rows = await getRedeemerAccountRows();
+  setRedeemerAccountRowsCache(rows);
+  return cloneRedeemerAccountRows(rows);
+}
+
 async function readLegacyRedeemerAccountSessions() {
   const { sheets, spreadsheetId } = await ensureSheetsReady();
   const response = await runGoogleRequest(
@@ -1917,7 +1942,7 @@ async function readLegacyRedeemerAccountSessions() {
       if (isCurrentFormat) {
         const hasSessionCheckColumn = row.length >= 12;
         return {
-          accountId: row[0]?.trim() || '',
+          accountId: normalizeRedeemerSheetAccountId(row[0]),
           ownerUserId: row[2]?.trim() || '',
           ownerUserTag: row[1]?.trim() || '',
           label: row[0]?.trim() || '',
@@ -1938,7 +1963,7 @@ async function readLegacyRedeemerAccountSessions() {
         ? row[9]?.trim() || ''
         : row[8]?.trim() || '';
       return {
-        accountId: row[0]?.trim() || '',
+        accountId: normalizeRedeemerSheetAccountId(row[0]),
         ownerUserId: row[1]?.trim() || '',
         ownerUserTag: row[2]?.trim() || '',
         label: row[3]?.trim() || '',
@@ -1985,6 +2010,176 @@ function formatRedeemerDateTime(value) {
   return `${parts.day} ${parts.month} ${parts.year} ${parts.hour}:${parts.minute}:${parts.second} GMT+3`;
 }
 
+function formatRedeemerSheetTimestamp(value) {
+  const normalized = String(value || '').trim();
+  if (!normalized) {
+    return '';
+  }
+
+  const parsed = Date.parse(normalized);
+  return Number.isFinite(parsed)
+    ? new Date(parsed).toISOString()
+    : normalized;
+}
+
+function normalizeRedeemerSheetAccountId(value) {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/gu, '-')
+    .replace(/^-+|-+$/gu, '');
+}
+
+function normalizeRedeemerSheetText(value) {
+  return String(value || '').trim();
+}
+
+function toRedeemerSheetTimeMs(value) {
+  const normalized = formatRedeemerSheetTimestamp(value);
+  const parsed = Date.parse(normalized);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function pickLatestRedeemerSheetTimestamp(currentValue, incomingValue) {
+  const normalizedCurrent = formatRedeemerSheetTimestamp(currentValue);
+  const normalizedIncoming = formatRedeemerSheetTimestamp(incomingValue);
+  if (!normalizedIncoming) {
+    return normalizedCurrent;
+  }
+
+  if (!normalizedCurrent) {
+    return normalizedIncoming;
+  }
+
+  const currentMs = toRedeemerSheetTimeMs(normalizedCurrent);
+  const incomingMs = toRedeemerSheetTimeMs(normalizedIncoming);
+  if (currentMs === 0 && incomingMs === 0) {
+    return normalizedIncoming;
+  }
+
+  return incomingMs >= currentMs
+    ? normalizedIncoming
+    : normalizedCurrent;
+}
+
+function normalizeRedeemerSheetRowRecord(row) {
+  return {
+    rowNumber: row.rowNumber,
+    accountId: normalizeRedeemerSheetAccountId(row.accountId),
+    username: normalizeRedeemerSheetText(row.discordUsername),
+    discordId: normalizeRedeemerSheetText(row.discordId),
+    games: normalizeRedeemerSheetText(row.games),
+    server: normalizeRedeemerSheetText(row.server),
+    sessionStateEnc: normalizeRedeemerSheetText(row.sessionStateEnc),
+    connectedAt: formatRedeemerSheetTimestamp(row.addedAt),
+    lastSessionSaveAt: formatRedeemerSheetTimestamp(row.updatedAt || row.lastLoginAt || ''),
+    lastRedeemAttemptAt: formatRedeemerSheetTimestamp(row.lastRedeemAttemptAt),
+    lastSessionCheckAt: formatRedeemerSheetTimestamp(row.lastSessionCheckAt),
+    status: normalizeRedeemerSheetText(row.accountStatus),
+    statusDetails: normalizeRedeemerSheetText(row.accountStatusDetails),
+  };
+}
+
+function buildRedeemerSheetGamesValue(games) {
+  return (Array.isArray(games) ? games : [])
+    .map((game) => {
+      try {
+        return getRedeemGame(game).label;
+      } catch {
+        return normalizeRedeemerSheetText(game);
+      }
+    })
+    .filter(Boolean)
+    .join(', ');
+}
+
+function buildRedeemerSheetRowValues(record) {
+  return [[
+    normalizeRedeemerSheetText(record.accountId),
+    normalizeRedeemerSheetText(record.username),
+    normalizeRedeemerSheetText(record.discordId),
+    normalizeRedeemerSheetText(record.games),
+    normalizeRedeemerSheetText(record.server),
+    formatRedeemerSessionCell(record.sessionStateEnc),
+    formatRedeemerSheetTimestamp(record.connectedAt),
+    formatRedeemerSheetTimestamp(record.lastSessionSaveAt),
+    formatRedeemerSheetTimestamp(record.lastRedeemAttemptAt),
+    formatRedeemerSheetTimestamp(record.lastSessionCheckAt),
+    normalizeRedeemerSheetText(record.status),
+    normalizeRedeemerSheetText(record.statusDetails),
+  ]];
+}
+
+function mergeRedeemerAccountWithSheetRow(account, existingRow = null) {
+  const normalizedAccountId = normalizeRedeemerSheetAccountId(account.id);
+  const mergedRecord = {
+    rowNumber: existingRow?.rowNumber || null,
+    accountId: normalizedAccountId,
+    username: normalizeRedeemerSheetText(account.ownerUserTag) || normalizeRedeemerSheetText(existingRow?.username),
+    discordId: normalizeRedeemerSheetText(account.ownerUserId) || normalizeRedeemerSheetText(existingRow?.discordId),
+    games: buildRedeemerSheetGamesValue(account.games) || normalizeRedeemerSheetText(existingRow?.games),
+    server: normalizeRedeemerSheetText(account.server) || normalizeRedeemerSheetText(existingRow?.server),
+    sessionStateEnc: normalizeRedeemerSheetText(account.sessionStateEnc) || normalizeRedeemerSheetText(existingRow?.sessionStateEnc),
+    connectedAt: pickLatestRedeemerSheetTimestamp(existingRow?.connectedAt, account.connectedAt || account.createdAt),
+    lastSessionSaveAt: pickLatestRedeemerSheetTimestamp(existingRow?.lastSessionSaveAt, account.lastSessionSaveAt || account.lastLoginAt || account.updatedAt),
+    lastRedeemAttemptAt: pickLatestRedeemerSheetTimestamp(existingRow?.lastRedeemAttemptAt, account.lastRedeemAttemptAt),
+    lastSessionCheckAt: pickLatestRedeemerSheetTimestamp(existingRow?.lastSessionCheckAt, account.lastSessionCheckAt),
+    status: normalizeRedeemerSheetText(account.accountStatus),
+    statusDetails: normalizeRedeemerSheetText(account.accountStatusDetails),
+  };
+
+  if (!Object.prototype.hasOwnProperty.call(account, 'accountStatus')) {
+    mergedRecord.status = normalizeRedeemerSheetText(existingRow?.status);
+  }
+
+  if (!Object.prototype.hasOwnProperty.call(account, 'accountStatusDetails')) {
+    mergedRecord.statusDetails = normalizeRedeemerSheetText(existingRow?.statusDetails);
+  }
+
+  return mergedRecord;
+}
+
+function applyRedeemerSheetPatch(existingRow, patch) {
+  const currentRecord = normalizeRedeemerSheetRowRecord(existingRow);
+  const nextRecord = { ...currentRecord };
+
+  if (Object.prototype.hasOwnProperty.call(patch, 'ownerUserTag')) {
+    nextRecord.username = normalizeRedeemerSheetText(patch.ownerUserTag) || currentRecord.username;
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'ownerUserId')) {
+    nextRecord.discordId = normalizeRedeemerSheetText(patch.ownerUserId) || currentRecord.discordId;
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'games')) {
+    nextRecord.games = buildRedeemerSheetGamesValue(patch.games) || currentRecord.games;
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'server')) {
+    nextRecord.server = normalizeRedeemerSheetText(patch.server) || currentRecord.server;
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'sessionStateEnc')) {
+    nextRecord.sessionStateEnc = normalizeRedeemerSheetText(patch.sessionStateEnc) || currentRecord.sessionStateEnc;
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'connectedAt')) {
+    nextRecord.connectedAt = pickLatestRedeemerSheetTimestamp(currentRecord.connectedAt, patch.connectedAt);
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'lastSessionSaveAt')) {
+    nextRecord.lastSessionSaveAt = pickLatestRedeemerSheetTimestamp(currentRecord.lastSessionSaveAt, patch.lastSessionSaveAt);
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'lastRedeemAttemptAt')) {
+    nextRecord.lastRedeemAttemptAt = pickLatestRedeemerSheetTimestamp(currentRecord.lastRedeemAttemptAt, patch.lastRedeemAttemptAt);
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'lastSessionCheckAt')) {
+    nextRecord.lastSessionCheckAt = pickLatestRedeemerSheetTimestamp(currentRecord.lastSessionCheckAt, patch.lastSessionCheckAt);
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'accountStatus')) {
+    nextRecord.status = normalizeRedeemerSheetText(patch.accountStatus);
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'accountStatusDetails')) {
+    nextRecord.statusDetails = normalizeRedeemerSheetText(patch.accountStatusDetails);
+  }
+
+  return nextRecord;
+}
+
 function isEncryptedSessionCell(value) {
   return /^\s*\{"v":\d+,"alg":"aes-256-gcm"/u.test(String(value || '').trim());
 }
@@ -2004,7 +2199,10 @@ function formatRedeemerSessionCell(value) {
 
 async function syncRedeemerAccountsSheet(accounts) {
   const { sheets, spreadsheetId } = await ensureSheetsReady();
-  const existingRows = await getRedeemerAccountRows().catch(() => []);
+  const existingRows = await getRedeemerAccountRowsCached().catch(() => []);
+  const existingRowById = new Map(
+    existingRows.map((row) => [normalizeRedeemerSheetAccountId(row.accountId), normalizeRedeemerSheetRowRecord(row)]),
+  );
   const validationOrder = new Map([
     ['genshin', 0],
     ['hsr', 1],
@@ -2027,30 +2225,11 @@ async function syncRedeemerAccountsSheet(accounts) {
   });
 
   const rows = sortedAccounts.map((account) => {
-    const gameLabels = (Array.isArray(account.games) ? account.games : [])
-      .map((game) => {
-        try {
-          return getRedeemGame(game).label;
-        } catch {
-          return String(game || '').trim();
-        }
-      })
-      .filter(Boolean);
-
-    return [
-      account.id || '',
-      account.ownerUserTag || '',
-      account.ownerUserId || '',
-      gameLabels.join(', '),
-      account.server || '',
-      formatRedeemerSessionCell(account.sessionStateEnc),
-      formatRedeemerDateTime(account.connectedAt || account.createdAt),
-      formatRedeemerDateTime(account.lastSessionSaveAt || account.lastLoginAt || account.updatedAt),
-      formatRedeemerDateTime(account.lastRedeemAttemptAt),
-      formatRedeemerDateTime(account.lastSessionCheckAt),
-      String(account.accountStatus || '').trim(),
-      String(account.accountStatusDetails || '').trim(),
-    ];
+    const mergedRecord = mergeRedeemerAccountWithSheetRow(
+      account,
+      existingRowById.get(normalizeRedeemerSheetAccountId(account.id)),
+    );
+    return buildRedeemerSheetRowValues(mergedRecord)[0];
   });
 
   if (rows.length === 0) {
@@ -2061,6 +2240,7 @@ async function syncRedeemerAccountsSheet(accounts) {
       }),
       { label: 'Clear redeemer account rows' },
     );
+    invalidateRedeemerAccountRowsCache();
     return [];
   }
 
@@ -2106,7 +2286,102 @@ async function syncRedeemerAccountsSheet(accounts) {
       { label: 'Clear deprecated redeemer accounts columns M:N' },
   ).catch(() => {});
 
+  setRedeemerAccountRowsCache(rows.map((row, index) => ({
+    rowNumber: index + 2,
+    accountId: row[0] || '',
+    discordUsername: row[1] || '',
+    discordId: row[2] || '',
+    hoyoverseAccountName: '',
+    games: row[3] || '',
+    server: row[4] || '',
+    sessionStateEnc: row[5] || '',
+    addedAt: row[6] || '',
+    updatedAt: row[7] || '',
+    lastLoginAt: row[7] || '',
+    lastRedeemAttemptAt: row[8] || '',
+    lastSessionCheckAt: row[9] || '',
+    accountStatus: row[10] || '',
+    accountStatusDetails: row[11] || '',
+  })));
+
   return rows;
+}
+
+async function patchRedeemerAccountsSheet(accountPatches) {
+  const normalizedPatches = (Array.isArray(accountPatches) ? accountPatches : [])
+    .map((entry) => ({
+      accountId: normalizeRedeemerSheetAccountId(entry?.accountId),
+      patch: entry?.patch && typeof entry.patch === 'object' ? entry.patch : null,
+    }))
+    .filter((entry) => entry.accountId && entry.patch);
+
+  if (normalizedPatches.length === 0) {
+    return 0;
+  }
+
+  const { sheets, spreadsheetId } = await ensureSheetsReady();
+  const existingRows = await getRedeemerAccountRowsCached();
+  const existingRowById = new Map(
+    existingRows.map((row) => [normalizeRedeemerSheetAccountId(row.accountId), row]),
+  );
+  const batchUpdates = [];
+
+  for (const { accountId, patch } of normalizedPatches) {
+    const existingRow = existingRowById.get(accountId);
+    if (!existingRow?.rowNumber) {
+      continue;
+    }
+
+    const nextRecord = applyRedeemerSheetPatch(existingRow, patch);
+    batchUpdates.push({
+      range: `${SHEET_NAMES.RedeemerAccounts}!A${existingRow.rowNumber}:L${existingRow.rowNumber}`,
+      values: buildRedeemerSheetRowValues(nextRecord),
+    });
+  }
+
+  if (batchUpdates.length === 0) {
+    return 0;
+  }
+
+  await runGoogleRequest(
+    () => sheets.spreadsheets.values.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        valueInputOption: 'RAW',
+        data: batchUpdates,
+      },
+    }),
+    { label: `Patch ${batchUpdates.length} redeemer account row(s)` },
+  );
+
+  const patchedRows = cloneRedeemerAccountRows(existingRows).map((row) => {
+    const patch = normalizedPatches.find((entry) => entry.accountId === normalizeRedeemerSheetAccountId(row.accountId));
+    if (!patch) {
+      return row;
+    }
+
+    const nextRecord = applyRedeemerSheetPatch(row, patch.patch);
+    return {
+      rowNumber: row.rowNumber,
+      accountId: nextRecord.accountId,
+      discordUsername: nextRecord.username,
+      discordId: nextRecord.discordId,
+      hoyoverseAccountName: '',
+      games: nextRecord.games,
+      server: nextRecord.server,
+      sessionStateEnc: nextRecord.sessionStateEnc,
+      addedAt: nextRecord.connectedAt,
+      updatedAt: nextRecord.lastSessionSaveAt,
+      lastLoginAt: nextRecord.lastSessionSaveAt,
+      lastRedeemAttemptAt: nextRecord.lastRedeemAttemptAt,
+      lastSessionCheckAt: nextRecord.lastSessionCheckAt,
+      accountStatus: nextRecord.status,
+      accountStatusDetails: nextRecord.statusDetails,
+    };
+  });
+  setRedeemerAccountRowsCache(patchedRows);
+
+  return batchUpdates.length;
 }
 
 export const ImportCodeGI = (data) => importCodes(SHEET_NAMES.Genshin_Impact_Codes, data);
@@ -2140,6 +2415,7 @@ export const RemoveSubscriber = (userId) => removeSubscriberFromSheet(userId);
 export const MigrateSubscribersSheetSchema = () => migrateSubscribersSheetSchema();
 export const ListRedeemerAccounts = () => getRedeemerAccountRows();
 export const ReplaceRedeemerAccountsSheet = (accounts) => syncRedeemerAccountsSheet(accounts);
+export const PatchRedeemerAccountsSheet = (accountPatches) => patchRedeemerAccountsSheet(accountPatches);
 export const ReadLegacyRedeemerAccountSessions = () => readLegacyRedeemerAccountSessions();
 export const CleanSuspiciousCodeDescriptions = () => cleanSuspiciousCodeDescriptions();
 export const CleanupMalformedPromoCodeRows = () => cleanupAllMalformedPromoCodeRows();

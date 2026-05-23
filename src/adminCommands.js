@@ -26,6 +26,7 @@ import {
 import {
   listRedeemerAccounts,
   loadRedeemerAccount,
+  markRedeemerAccountLastSessionCheck,
   updateRedeemerAccountStatus,
 } from './redeemer/accountStore.js';
 import { markRedeemerAccountIssue } from './redeemer/accountStatus.js';
@@ -471,13 +472,12 @@ function pickAccountLevelStatus(results) {
 async function persistAccountSessionCheckResult(account, accountResults, logToFile) {
   const checkedAt = new Date().toISOString();
   const overall = pickAccountLevelStatus(accountResults);
+  await markRedeemerAccountLastSessionCheck(account.id, checkedAt);
 
   if (overall.category === 'working') {
     await updateRedeemerAccountStatus(account.id, {
       status: 'working',
       details: overall.details,
-    }, {
-      lastSessionCheckAt: checkedAt,
     });
     return;
   }
@@ -498,8 +498,6 @@ async function persistAccountSessionCheckResult(account, accountResults, logToFi
     await updateRedeemerAccountStatus(account.id, {
       status: 'reconnect_required',
       details: reconnectMatch.details,
-    }, {
-      lastSessionCheckAt: checkedAt,
     });
     return;
   }
@@ -509,9 +507,7 @@ async function persistAccountSessionCheckResult(account, accountResults, logToFi
     details: overall.details || 'session check failed',
   };
 
-  await updateRedeemerAccountStatus(account.id, statusPayload, {
-    lastSessionCheckAt: checkedAt,
-  });
+  await updateRedeemerAccountStatus(account.id, statusPayload);
 }
 
 async function checkSingleAccountSessions(account, codeByGame, logToFile) {
@@ -741,11 +737,12 @@ async function executeRedeemerSessionCheck({
         code: '',
         error,
       });
+      await markRedeemerAccountLastSessionCheck(account.id, new Date().toISOString()).catch((statusError) => {
+        logToFile(`Session check timestamp update failed: account=${account.id} error=${statusError.message}`, 'ERROR');
+      });
       await updateRedeemerAccountStatus(account.id, {
         status: fallbackResult.status,
         details: fallbackResult.details,
-      }, {
-        lastSessionCheckAt: new Date().toISOString(),
       }).catch((statusError) => {
         logToFile(`Session check status update failed: account=${account.id} error=${statusError.message}`, 'ERROR');
       });
