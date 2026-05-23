@@ -5,6 +5,7 @@ import { unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { EmbedBuilder } from 'discord.js';
+import { sendErrorReport } from './discordClient.js';
 import { files, pythonBin } from './config.js';
 
 const MAX_DISCORD_ATTACHMENTS = 10;
@@ -1361,12 +1362,20 @@ function createSubredditPoller({ client, subreddit, channelId, lastPostIds }) {
           console.log(`[${subreddit}] Sent post: ${post.title}`);
         } catch (error) {
           console.error(`[${subreddit}] Send error: ${error.message}`);
+          sendErrorReport(`[${subreddit}] Send error: ${error.stack || error.message}`, {
+            title: 'Reddit poster send error',
+            fileName: 'reddit-poster-send-error.txt',
+          }).catch(() => {});
         }
 
         await sleep(POST_SEND_DELAY_MS);
       }
     } catch (error) {
       console.error(`[${subreddit}] Reddit fetch error: ${error.message}`);
+      sendErrorReport(`[${subreddit}] Reddit fetch error: ${error.stack || error.message}`, {
+        title: 'Reddit poster fetch error',
+        fileName: 'reddit-poster-fetch-error.txt',
+      }).catch(() => {});
     } finally {
       pollInProgress = false;
     }

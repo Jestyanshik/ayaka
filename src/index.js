@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { exec } from 'node:child_process';
 import express from 'express';
 import { DiscordBot } from './bot.js';
+import { sendErrorReport } from './discordClient.js';
 import { logViewerConfig, webConfig } from './config.js';
 import { logToFile } from './logger.js';
 import { registerLogViewerRoutes } from './logViewer.js';
@@ -307,6 +308,10 @@ app.get('/', (_req, res) => {
 
 app.use((error, _req, res, _next) => {
   logToFile(`Web server error: ${error.stack || error.message}`, 'ERROR').catch(() => {});
+  sendErrorReport(`Web server error: ${error.stack || error.message}`, {
+    title: 'Web server error',
+    fileName: 'web-server-error.txt',
+  }).catch(() => {});
   res.status(500).send('Internal server error');
 });
 
@@ -318,8 +323,16 @@ app.listen(PORT, () => {
 process.on('unhandledRejection', (reason) => {
   const message = reason instanceof Error ? reason.stack || reason.message : String(reason);
   logToFile(`Unhandled rejection: ${message}`, 'ERROR').catch(() => {});
+  sendErrorReport(`Unhandled rejection: ${message}`, {
+    title: 'Unhandled rejection',
+    fileName: 'unhandled-rejection.txt',
+  }).catch(() => {});
 });
 
 process.on('uncaughtException', (error) => {
   logToFile(`Uncaught exception: ${error.stack || error.message}`, 'ERROR').catch(() => {});
+  sendErrorReport(`Uncaught exception: ${error.stack || error.message}`, {
+    title: 'Uncaught exception',
+    fileName: 'uncaught-exception.txt',
+  }).catch(() => {});
 });

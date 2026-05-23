@@ -15,6 +15,7 @@ import {
 } from './database.js';
 import { listSubscriberRows, listSubscribers } from './subscribers.js';
 import { sendCodesToSubscribers, sendComponentMessage } from './codePosting.js';
+import { sendDirectMessage, sendErrorReport } from './discordClient.js';
 import { buildGameJobs, getAllGameDefinitions, getGameByAlias } from './gameCatalog.js';
 import { probeRedeemCode } from './redeemer-probe.js';
 import { previewRecentRedditPost } from './redditParser.js';
@@ -638,10 +639,81 @@ function buildSessionCheckReport(allResults, totalAccounts) {
   return lines;
 }
 
-async function runRedeemerSessionCheck(message, logToFile) {
-  const requester = `${message.author.tag} (${message.author.id})`;
+function buildSessionErrorOwnerDm(games) {
+  const lines = [
+    'Привет! Ayaka не смогла активировать промокоды на твоём HoYoverse-аккаунте.',
+    '',
+    'Похоже, сохранённая сессия входа устарела, поэтому авто-активация промокодов больше не работает.',
+    '',
+    'Затронутые игры:',
+    ...games.map((gameLabel) => `• ${gameLabel} — нужно переподключить`),
+    '',
+    'Что сделать:',
+    '1. Открой Discord-сервер с Ayaka.',
+    '2. Выполни команду /redeem-connect.',
+    '3. Войди в HoYoverse заново.',
+    '4. После переподключения авто-активация снова заработает.',
+    '',
+    'Это не бан и не ошибка аккаунта. Просто истекла сохранённая сессия входа.',
+    '',
+    'Если не хочешь получать такие уведомления, отключи их через /subscribe → Session error DM.',
+  ];
+  return lines.join('\n');
+}
+
+async function sendSessionCheckOwnerNotifications(accountsToCheck, allResults, subscriberRows, logToFile) {
+  const accountMap = new Map(accountsToCheck.map((account) => [account.id, account]));
+  const subscriberMap = new Map(subscriberRows.map((row) => [String(row.userId || '').trim(), row]));
+  const gamesByOwner = new Map();
+
+  for (const result of allResults) {
+    if (!result.reconnectRequired) {
+      continue;
+    }
+
+    const account = accountMap.get(result.accountId);
+    const ownerUserId = String(account?.ownerUserId || '').trim();
+    if (!ownerUserId) {
+      continue;
+    }
+
+    const subscriberRow = subscriberMap.get(ownerUserId);
+    if (subscriberRow?.sessionErrorDm === false) {
+      continue;
+    }
+
+    const gameLabel = getRedeemGame(result.gameKey).label;
+    if (!gamesByOwner.has(ownerUserId)) {
+      gamesByOwner.set(ownerUserId, new Set());
+    }
+    gamesByOwner.get(ownerUserId).add(gameLabel);
+  }
+
+  for (const [ownerUserId, games] of gamesByOwner.entries()) {
+    const content = buildSessionErrorOwnerDm([...games]);
+    try {
+      await sendDirectMessage(ownerUserId, content);
+    } catch (error) {
+      logToFile(`Failed to DM session error owner ${ownerUserId}: ${error.message}`, 'ERROR');
+      await sendErrorReport(
+        `Failed to DM session error owner ${ownerUserId}: ${error.message}`,
+        { title: 'Session check DM failure', fileName: 'session-check-dm-failure.txt' },
+      ).catch(() => {});
+    }
+  }
+}
+
+async function executeRedeemerSessionCheck({
+  requester = 'system',
+  logToFile,
+  onStarted = null,
+  onFinished = null,
+} = {}) {
   logToFile(`Session check requested by ${requester}.`);
-  await listSubscriberRows().catch(() => []);
+  const subscriberRows = await listSubscriberRows().catch(() => []);
+  if (typeof onStarted === 'function') {
+    await onStarted();
+  }
 
   const accounts = await listRedeemerAccounts();
   const accountsToCheck = accounts.filter((account) => (
@@ -683,9 +755,34 @@ async function runRedeemerSessionCheck(message, logToFile) {
 
   const allResults = nestedResults.flat();
   const reportLines = buildSessionCheckReport(allResults, accountsToCheck.length);
+  await sendSessionCheckOwnerNotifications(accountsToCheck, allResults, subscriberRows, logToFile);
   logToFile(`Session check finished: accounts=${accountsToCheck.length} checkedPairs=${allResults.length}.`);
   logToFile(`Session check summary:\n${reportLines.join('\n')}`);
-  await sendChunkedAdminResponse(message, reportLines);
+  await sendErrorReport(reportLines.join('\n'), {
+    title: 'Cookie/session check finished',
+    fileName: 'session-check-report.txt',
+  });
+  if (typeof onFinished === 'function') {
+    await onFinished(reportLines);
+  }
+}
+
+async function runRedeemerSessionCheck(message, logToFile) {
+  const requester = `${message.author.tag} (${message.author.id})`;
+  await executeRedeemerSessionCheck({
+    requester,
+    logToFile,
+    onFinished: async () => {
+      await sendAdminResponse(message, 'Session check finished. Full report was sent to the error report channel.');
+    },
+  });
+}
+
+export async function runScheduledRedeemerSessionCheck(logToFile) {
+  await executeRedeemerSessionCheck({
+    requester: 'scheduled 03:00 MSK session check',
+    logToFile,
+  });
 }
 
 async function handleSheetAccountsCommand(message, logToFile) {

@@ -90,6 +90,7 @@ export const redeemerConfig = {
 
 export const notificationConfig = {
   adminDmUserIds: parseCsvEnv(process.env.ADMIN_DM_USER_IDS),
+  errorReportChannelId: String(process.env.ERROR_REPORT_CHANNEL_ID || '1507762689173229608').trim() || '1507762689173229608',
 };
 
 export const adminConfig = {

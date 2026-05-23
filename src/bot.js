@@ -3,8 +3,9 @@ import { Client, IntentsBitField, MessageFlags } from 'discord.js';
 import * as CONSTS from './consts.js';
 import { adminConfig, botConfig } from './config.js';
 import { processGameCodes as processGameCodesJob } from './codePosting.js';
-import { handleAdminMessageCommand } from './adminCommands.js';
+import { handleAdminMessageCommand, runScheduledRedeemerSessionCheck } from './adminCommands.js';
 import { dispatchInteractionCommand } from './interactionCommands.js';
+import { sendErrorReport } from './discordClient.js';
 import { logPromoRedeem, logToFile, logUserAction } from './logger.js';
 import { parseCodesFromString, validatePromoCodes } from './promoCodeValidation.js';
 import { runParserScript } from './parserRunner.js';
@@ -23,6 +24,8 @@ const DEFAULT_ADMIN_USER_IDS = ['467396986279034881'];
 const MSK_OFFSET_MS = 3 * 60 * 60 * 1000;
 const DAILY_MAINTENANCE_HOUR = 8;
 const DAILY_MAINTENANCE_MINUTE = 0;
+const DAILY_SESSION_CHECK_HOUR = 3;
+const DAILY_SESSION_CHECK_MINUTE = 0;
 
 function shorten(value, maxLength = 300) {
   if (!value) {
@@ -41,10 +44,10 @@ function getAllowedAdminUserIds() {
   return configured.length > 0 ? configured : DEFAULT_ADMIN_USER_IDS;
 }
 
-function getNextMoscowDailyRun(now = new Date()) {
+function getNextMoscowRun(hour, minute, now = new Date()) {
   const moscowNow = new Date(now.getTime() + MSK_OFFSET_MS);
   const nextRunMoscow = new Date(moscowNow);
-  nextRunMoscow.setHours(DAILY_MAINTENANCE_HOUR, DAILY_MAINTENANCE_MINUTE, 0, 0);
+  nextRunMoscow.setHours(hour, minute, 0, 0);
 
   if (nextRunMoscow <= moscowNow) {
     nextRunMoscow.setDate(nextRunMoscow.getDate() + 1);
@@ -70,7 +73,9 @@ export class DiscordBot {
     this.runDailyLogin = this.runDailyLogin.bind(this);
     this.runDailyCodeRevalidation = this.runDailyCodeRevalidation.bind(this);
     this.runDailyMaintenance = this.runDailyMaintenance.bind(this);
+    this.runDailySessionCheck = this.runDailySessionCheck.bind(this);
     this.scheduleDailyCodeRevalidation = this.scheduleDailyCodeRevalidation.bind(this);
+    this.scheduleDailySessionCheck = this.scheduleDailySessionCheck.bind(this);
     this.codeCheckInProgress = false;
 
     this.client.on('clientReady', async () => {
@@ -95,6 +100,7 @@ export class DiscordBot {
 
     setInterval(this.runCodeCheck, botConfig.codeCheckIntervalMs);
     this.scheduleDailyCodeRevalidation();
+    this.scheduleDailySessionCheck();
   }
 
   async runCodeCheck() {
@@ -119,6 +125,10 @@ export class DiscordBot {
       await backfillActiveCodesForEligibleSubscribers(logPromoRedeem);
     } catch (error) {
       logToFile(`Critical interval error: ${error.message}`, 'ERROR');
+      sendErrorReport(`Critical interval error: ${error.stack || error.message}`, {
+        title: 'Critical interval error',
+        fileName: 'critical-interval-error.txt',
+      }).catch(() => {});
     } finally {
       this.codeCheckInProgress = false;
     }
@@ -142,7 +152,7 @@ export class DiscordBot {
   }
 
   scheduleDailyCodeRevalidation() {
-    const nextRun = getNextMoscowDailyRun();
+    const nextRun = getNextMoscowRun(DAILY_MAINTENANCE_HOUR, DAILY_MAINTENANCE_MINUTE);
     const delayMs = Math.max(1_000, nextRun.getTime() - Date.now());
     logToFile(`Scheduled daily maintenance for ${nextRun.toISOString()} (08:00 MSK).`).catch(() => {});
 
@@ -168,6 +178,34 @@ export class DiscordBot {
     }
 
     await this.runDailyCodeRevalidation();
+  }
+
+  scheduleDailySessionCheck() {
+    const nextRun = getNextMoscowRun(DAILY_SESSION_CHECK_HOUR, DAILY_SESSION_CHECK_MINUTE);
+    const delayMs = Math.max(1_000, nextRun.getTime() - Date.now());
+    logToFile(`Scheduled daily session check for ${nextRun.toISOString()} (03:00 MSK).`).catch(() => {});
+
+    setTimeout(async () => {
+      try {
+        await this.runDailySessionCheck();
+      } finally {
+        this.scheduleDailySessionCheck();
+      }
+    }, delayMs);
+  }
+
+  async runDailySessionCheck() {
+    try {
+      logToFile('Starting daily 03:00 MSK cookie/session check...').catch(() => {});
+      await runScheduledRedeemerSessionCheck(logToFile);
+      logToFile('Daily 03:00 MSK cookie/session check finished.').catch(() => {});
+    } catch (error) {
+      logToFile(`Daily 03:00 MSK cookie/session check failed: ${error.message}`, 'ERROR').catch(() => {});
+      sendErrorReport(`Daily 03:00 MSK cookie/session check failed: ${error.stack || error.message}`, {
+        title: 'Daily session check failure',
+        fileName: 'daily-session-check-failure.txt',
+      }).catch(() => {});
+    }
   }
 
   async runDailyCodeRevalidation(targets = ['genshin', 'hsr', 'zzz']) {
@@ -206,6 +244,10 @@ export class DiscordBot {
       logToFile(`Daily promo code revalidation finished for: ${normalizedTargets.join(', ')}.`);
     } catch (error) {
       logToFile(`Daily promo code revalidation failed: ${error.message}`, 'ERROR');
+      sendErrorReport(`Daily promo code revalidation failed: ${error.stack || error.message}`, {
+        title: 'Daily promo code revalidation failure',
+        fileName: 'daily-revalidation-failure.txt',
+      }).catch(() => {});
     }
   }
 

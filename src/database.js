@@ -3,6 +3,7 @@ import path from 'node:path';
 import { google } from 'googleapis';
 import { EMBED_LIMIT } from './consts.js';
 import { files, googleSheetsConfig } from './config.js';
+import { sendErrorReport } from './discordClient.js';
 import { logToFile } from './logger.js';
 import { normalizeCodeValue } from './codeIdentity.js';
 import { getRedeemGame } from './redeemer/constants.js';
@@ -310,6 +311,10 @@ async function runGoogleRequest(request, { retries = 4, label = 'Google API requ
     } catch (error) {
       if (attempt >= retries || !shouldRetryGoogleRequest(error)) {
         logToFile(`[sheet-sync] ${label} failed permanently: ${error.message}`, 'ERROR').catch(() => {});
+        sendErrorReport(`[sheet-sync] ${label} failed permanently: ${error.stack || error.message}`, {
+          title: 'Google Sheets sync failure',
+          fileName: 'google-sheets-sync-failure.txt',
+        }).catch(() => {});
         throw error;
       }
 

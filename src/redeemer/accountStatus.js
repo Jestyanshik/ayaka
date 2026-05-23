@@ -1,10 +1,7 @@
-import { notificationConfig } from '../config.js';
-import { sendDirectMessage } from '../discordClient.js';
+import { sendDirectMessage, sendErrorReport } from '../discordClient.js';
 import { listSubscriberRows } from '../subscribers.js';
 import { getRedeemGame } from './constants.js';
 import { updateRedeemerAccountStatus } from './accountStore.js';
-
-const DEFAULT_ADMIN_DM_USER_IDS = ['467396986279034881'];
 
 function normalizeText(value) {
   return String(value || '').replace(/\s+/gu, ' ').trim();
@@ -22,14 +19,6 @@ function truncateDetails(value, maxLength = 180) {
   return normalized.length > maxLength
     ? `${normalized.slice(0, maxLength - 3)}...`
     : normalized;
-}
-
-function getAdminDmUserIds() {
-  const configured = Array.isArray(notificationConfig.adminDmUserIds)
-    ? notificationConfig.adminDmUserIds
-    : [];
-  const values = configured.length > 0 ? configured : DEFAULT_ADMIN_DM_USER_IDS;
-  return [...new Set(values.map((entry) => String(entry || '').trim()).filter(Boolean))];
 }
 
 function getGameLabel(gameKey) {
@@ -170,11 +159,12 @@ export async function markRedeemerAccountIssue({
   ];
 
   if (notifyAdmin) {
-    for (const adminUserId of getAdminDmUserIds()) {
-      sendDirectMessage(adminUserId, adminLines.join('\n')).catch((error) => {
-        logToFile(`Failed to DM admin ${adminUserId} for account ${account.id}: ${error.message}`, 'ERROR');
-      });
-    }
+    sendErrorReport(adminLines.join('\n'), {
+      title: 'Auto-redeem reconnect required',
+      fileName: 'auto-redeem-reconnect.txt',
+    }).catch((error) => {
+      logToFile(`Failed to send reconnect report for account ${account.id}: ${error.message}`, 'ERROR');
+    });
   }
 
   return true;
