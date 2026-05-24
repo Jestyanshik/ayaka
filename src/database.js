@@ -197,6 +197,115 @@ function booleanCellToDisplayValue(value, fallback = true) {
   return booleanCellToPrimitive(value, fallback) ? 'ON' : 'OFF';
 }
 
+function isMeaningfulSubscriberCell(value) {
+  return String(value ?? '').trim() !== '';
+}
+
+function hasSubscriberIdentity(rawRow) {
+  const row = Array.isArray(rawRow) ? rawRow : [];
+  return Boolean(String(row[0] ?? '').trim() || String(row[1] ?? '').trim());
+}
+
+function parseSubscriberRawRow(rawRow, index) {
+  const row = Array.isArray(rawRow) ? rawRow : [];
+  const rowNumber = index + 2;
+  const hasModernSchema = row.length >= 12;
+  const hasLegacyStructuredSchema = row.length >= 6 && isLikelyDiscordUserId(row[1]);
+  const hasLegacyTwoColumnRow = row.length === 2 && isLikelyDiscordUserId(row[0]) && isLikelyAddedAt(row[1]);
+
+  const username = (
+    hasModernSchema || hasLegacyStructuredSchema
+      ? row[0]
+      : hasLegacyTwoColumnRow
+        ? ''
+        : ''
+  )?.trim() || '';
+  const userId = (
+    hasModernSchema || hasLegacyStructuredSchema
+      ? row[1]
+      : hasLegacyTwoColumnRow
+        ? row[0]
+        : ''
+  )?.trim() || '';
+
+  const genericNotifications = normalizeBooleanCellValue(row[2], 'TRUE') === 'TRUE';
+  const codeNotificationsGI = hasModernSchema
+    ? normalizeBooleanCellValue(row[2], 'TRUE') === 'TRUE'
+    : hasLegacyStructuredSchema
+      ? genericNotifications
+      : true;
+  const codeNotificationsHSR = hasModernSchema
+    ? normalizeBooleanCellValue(row[3], 'TRUE') === 'TRUE'
+    : hasLegacyStructuredSchema
+      ? genericNotifications
+      : true;
+  const codeNotificationsZZZ = hasModernSchema
+    ? normalizeBooleanCellValue(row[4], 'TRUE') === 'TRUE'
+    : hasLegacyStructuredSchema
+      ? genericNotifications
+      : true;
+  const autoCheckIn = hasModernSchema
+    ? normalizeBooleanCellValue(row[5], 'TRUE') === 'TRUE'
+    : hasLegacyStructuredSchema
+      ? normalizeBooleanCellValue(row[3], 'TRUE') === 'TRUE'
+      : true;
+  const autoCodeRedemption = hasModernSchema
+    ? normalizeBooleanCellValue(row[6], 'TRUE') === 'TRUE'
+    : hasLegacyStructuredSchema
+      ? normalizeBooleanCellValue(row[4], 'TRUE') === 'TRUE'
+      : true;
+  const sessionErrorDm = hasModernSchema
+    ? normalizeBooleanCellValue(row[7], 'TRUE') === 'TRUE'
+    : true;
+  const addedAt = (
+    hasModernSchema
+      ? row[8]
+      : hasLegacyStructuredSchema
+        ? row[5]
+        : hasLegacyTwoColumnRow
+          ? row[1]
+          : ''
+  )?.trim() || '';
+  const lastDeliveredAt = (
+    hasModernSchema
+      ? row[9]
+      : hasLegacyStructuredSchema && row.length >= 7
+        ? row[6]
+        : ''
+  )?.trim() || '';
+  const deliveryStatus = normalizeSubscriberStatusForDisplay(
+    hasModernSchema
+      ? row[10]?.trim() || ''
+      : hasLegacyStructuredSchema && row.length >= 8
+        ? row[7]?.trim() || ''
+        : '',
+    lastDeliveredAt,
+  );
+  const failuresCount = hasModernSchema
+    ? parseFailuresCount(row[11])
+    : hasLegacyStructuredSchema && row.length >= 9
+      ? parseFailuresCount(row[8])
+      : 0;
+
+  return {
+    rowNumber,
+    username,
+    userId,
+    codeNotificationsGI,
+    codeNotificationsHSR,
+    codeNotificationsZZZ,
+    codeNotifications: codeNotificationsGI || codeNotificationsHSR || codeNotificationsZZZ,
+    autoCheckIn,
+    autoCodeRedemption,
+    sessionErrorDm,
+    addedAt,
+    lastDeliveredAt,
+    deliveryStatus,
+    failuresCount,
+    rawRow: [...row],
+  };
+}
+
 function parseSubscriberNotificationStatus(value) {
   const normalized = String(value ?? '').trim().toLowerCase();
   if (!normalized) {
@@ -900,7 +1009,7 @@ async function cleanSuspiciousCodeDescriptions() {
 }
 
 function buildBooleanCellFormat(value) {
-  const normalized = String(value || '').trim().toUpperCase();
+  const normalized = String(value ?? '').trim().toUpperCase();
 
   if (normalized === 'TRUE' || normalized === 'ON' || normalized === '1') {
     return {
@@ -923,15 +1032,15 @@ function buildBooleanCellFormat(value) {
   if (normalized === 'FALSE' || normalized === 'OFF' || normalized === '0') {
     return {
       backgroundColor: {
-        red: 0.92,
-        green: 0.92,
-        blue: 0.92,
+        red: 0.96,
+        green: 0.85,
+        blue: 0.85,
       },
       textFormat: {
         foregroundColor: {
-          red: 0.35,
-          green: 0.35,
-          blue: 0.35,
+          red: 0.50,
+          green: 0.11,
+          blue: 0.11,
         },
         bold: true,
       },
@@ -1715,73 +1824,9 @@ async function getSubscriberRows() {
   return {
     sheets,
     spreadsheetId,
-    rows: rows.map((row, index) => ({
-      rowNumber: index + 2,
-      username: (row.length >= 12 || row.length >= 9 || row.length >= 3 ? row[0] : '')?.trim() || '',
-      userId: (
-        row.length >= 12
-          ? row[1]
-          : row.length >= 9
-          ? row[1]
-          : row.length >= 3
-          ? row[1]
-          : (row.length === 2 && isLikelyDiscordUserId(row[0]) && isLikelyAddedAt(row[1]) ? row[0] : '')
-      )?.trim(),
-      codeNotificationsGI: row.length >= 12
-        ? normalizeBooleanCellValue(row[2], 'TRUE') === 'TRUE'
-        : row.length >= 9
-          ? normalizeBooleanCellValue(row[2], 'TRUE') === 'TRUE'
-          : true,
-      codeNotificationsHSR: row.length >= 12
-        ? normalizeBooleanCellValue(row[3], 'TRUE') === 'TRUE'
-        : row.length >= 9
-          ? normalizeBooleanCellValue(row[2], 'TRUE') === 'TRUE'
-          : true,
-      codeNotificationsZZZ: row.length >= 12
-        ? normalizeBooleanCellValue(row[4], 'TRUE') === 'TRUE'
-        : row.length >= 9
-          ? normalizeBooleanCellValue(row[2], 'TRUE') === 'TRUE'
-          : true,
-      codeNotifications: row.length >= 12
-        ? (
-          normalizeBooleanCellValue(row[2], 'TRUE') === 'TRUE'
-          || normalizeBooleanCellValue(row[3], 'TRUE') === 'TRUE'
-          || normalizeBooleanCellValue(row[4], 'TRUE') === 'TRUE'
-        )
-        : row.length >= 9
-          ? normalizeBooleanCellValue(row[2], 'TRUE') === 'TRUE'
-          : true,
-      autoCheckIn: row.length >= 12
-        ? normalizeBooleanCellValue(row[5], 'TRUE') === 'TRUE'
-        : row.length >= 9
-          ? normalizeBooleanCellValue(row[3], 'TRUE') === 'TRUE'
-          : true,
-      autoCodeRedemption: row.length >= 12
-        ? normalizeBooleanCellValue(row[6], 'TRUE') === 'TRUE'
-        : row.length >= 9
-          ? normalizeBooleanCellValue(row[4], 'TRUE') === 'TRUE'
-          : true,
-      sessionErrorDm: row.length >= 12
-        ? normalizeBooleanCellValue(row[7], 'TRUE') === 'TRUE'
-        : true,
-      addedAt: (
-        row.length >= 12
-          ? row[8]
-          : row.length >= 11
-          ? row[7]
-          : row.length >= 9
-          ? row[5]
-          : row.length >= 3
-          ? row[2]
-          : (row.length === 2 && isLikelyDiscordUserId(row[0]) && isLikelyAddedAt(row[1]) ? row[1] : '')
-      )?.trim() || '',
-      lastDeliveredAt: row.length >= 12 ? row[9]?.trim() || '' : row.length >= 11 ? row[8]?.trim() || '' : row.length >= 9 ? row[6]?.trim() || '' : row.length >= 4 ? row[3]?.trim() || '' : '',
-      deliveryStatus: normalizeSubscriberStatusForDisplay(
-        row.length >= 12 ? row[10]?.trim() || '' : row.length >= 11 ? row[9]?.trim() || '' : row.length >= 9 ? row[7]?.trim() || '' : row.length >= 5 ? row[4]?.trim() || '' : '',
-        row.length >= 12 ? row[9]?.trim() || '' : row.length >= 11 ? row[8]?.trim() || '' : row.length >= 9 ? row[6]?.trim() || '' : row.length >= 4 ? row[3]?.trim() || '' : '',
-      ),
-      failuresCount: row.length >= 12 ? parseFailuresCount(row[11]) : row.length >= 11 ? parseFailuresCount(row[10]) : row.length >= 9 ? parseFailuresCount(row[8]) : row.length >= 6 ? parseFailuresCount(row[5]) : 0,
-    })).filter((row) => row.userId),
+    rows: rows
+      .map((row, index) => parseSubscriberRawRow(row, index))
+      .filter((row) => row.userId),
   };
 }
 
@@ -2237,6 +2282,106 @@ async function migrateSubscribersSheetSchema() {
   ).catch(() => {});
   await ensureSubscriberSheetPresentationSafely(sheets, spreadsheetId);
   return updates.length;
+}
+
+async function cleanupMalformedSubscriberRows() {
+  const { sheets, spreadsheetId } = await ensureSheetsReady();
+  const response = await runGoogleRequest(
+    () => sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: `${SHEET_NAMES.Subscribers}!A2:L`,
+    }),
+    { label: 'Read raw subscriber rows for cleanup' },
+  ).catch(() => ({ data: {} }));
+  const rawRows = response.data.values ?? [];
+  const rowsToDelete = rawRows
+    .map((row, index) => ({
+      rowNumber: index + 2,
+      row,
+    }))
+    .filter(({ row }) => !hasSubscriberIdentity(row) && row.some(isMeaningfulSubscriberCell))
+    .map(({ rowNumber }) => rowNumber)
+    .sort((left, right) => right - left);
+
+  if (rowsToDelete.length === 0) {
+    return 0;
+  }
+
+  const sheet = await getSheetMetadata(sheets, spreadsheetId, SHEET_NAMES.Subscribers);
+  await runGoogleRequest(
+    () => sheets.spreadsheets.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        requests: rowsToDelete.map((rowNumber) => ({
+          deleteDimension: {
+            range: {
+              sheetId: sheet.properties.sheetId,
+              dimension: 'ROWS',
+              startIndex: rowNumber - 1,
+              endIndex: rowNumber,
+            },
+          },
+        })),
+      },
+    }),
+    { label: `Delete ${rowsToDelete.length} malformed subscriber row(s)` },
+  );
+
+  return rowsToDelete.length;
+}
+
+async function repairSubscribersSheetUi() {
+  const { sheets, spreadsheetId } = await ensureSheetsReady();
+  const deletedRows = await cleanupMalformedSubscriberRows();
+  const { rows } = await getSubscriberRows();
+  const rewrites = rows.map((row) => ({
+    rowNumber: row.rowNumber,
+    values: [buildSubscriberRowValues({
+      username: row.username,
+      userId: row.userId,
+      codeNotificationsGI: row.codeNotificationsGI ? 'TRUE' : 'FALSE',
+      codeNotificationsHSR: row.codeNotificationsHSR ? 'TRUE' : 'FALSE',
+      codeNotificationsZZZ: row.codeNotificationsZZZ ? 'TRUE' : 'FALSE',
+      autoCheckIn: row.autoCheckIn ? 'TRUE' : 'FALSE',
+      autoCodeRedemption: row.autoCodeRedemption ? 'TRUE' : 'FALSE',
+      sessionErrorDm: row.sessionErrorDm ? 'TRUE' : 'FALSE',
+      subscribedAt: row.addedAt || '',
+      lastNotification: row.lastDeliveredAt || '',
+      notificationStatus: row.deliveryStatus || 'never_sent',
+      failuresCount: row.failuresCount ?? 0,
+    })],
+  }));
+
+  if (rewrites.length > 0) {
+    await runGoogleRequest(
+      () => sheets.spreadsheets.values.batchUpdate({
+        spreadsheetId,
+        requestBody: {
+          valueInputOption: 'USER_ENTERED',
+          data: rewrites.map(({ rowNumber, values }) => ({
+            range: `${SHEET_NAMES.Subscribers}!A${rowNumber}:L${rowNumber}`,
+            values,
+          })),
+        },
+      }),
+      { label: `Repair ${rewrites.length} subscriber row(s)` },
+    );
+  }
+
+  await formatSubscriberToggleCells(
+    sheets,
+    spreadsheetId,
+    rewrites.map(({ rowNumber, values }) => ({
+      rowNumber,
+      values: values[0].slice(SUBSCRIBER_BOOLEAN_COLUMN_START, SUBSCRIBER_BOOLEAN_COLUMN_END),
+    })),
+  ).catch(() => {});
+  await ensureSubscriberSheetPresentationSafely(sheets, spreadsheetId);
+
+  return {
+    rewrittenRows: rewrites.length,
+    deletedRows,
+  };
 }
 
 async function getRedeemerAccountRows() {
@@ -2869,6 +3014,7 @@ export const UpdateSubscriberDeliveryStatuses = (entries) => updateSubscriberDel
 export const UpsertSubscriberPreferences = (userId, username = '', options = {}) => upsertSubscriberPreferences(userId, username, options);
 export const RemoveSubscriber = (userId) => removeSubscriberFromSheet(userId);
 export const MigrateSubscribersSheetSchema = () => migrateSubscribersSheetSchema();
+export const RepairSubscribersSheetUi = () => repairSubscribersSheetUi();
 export const ListRedeemerAccounts = () => getRedeemerAccountRows();
 export const ReplaceRedeemerAccountsSheet = (accounts) => syncRedeemerAccountsSheet(accounts);
 export const PatchRedeemerAccountsSheet = (accountPatches) => patchRedeemerAccountsSheet(accountPatches);
