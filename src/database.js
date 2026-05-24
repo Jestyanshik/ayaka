@@ -6,6 +6,7 @@ import { files, googleSheetsConfig } from './config.js';
 import { sendErrorReport } from './discordClient.js';
 import { logToFile } from './logger.js';
 import { normalizeCodeValue } from './codeIdentity.js';
+import { formatSheetDate, normalizeSheetTimestamp, parseSheetDateMs } from './sheetDate.js';
 import { getRedeemGame } from './redeemer/constants.js';
 
 const SHEET_NAMES = {
@@ -621,6 +622,10 @@ async function ensureSheetExists(sheets, spreadsheetId, sheetTitle) {
   if (sheetTitle === SHEET_NAMES.Subscribers) {
     await ensureSubscriberSheetPresentationSafely(sheets, spreadsheetId);
   }
+
+  if (sheetTitle === SHEET_NAMES.RedeemerAccounts) {
+    await ensureRedeemerAccountsSheetPresentationSafely(sheets, spreadsheetId);
+  }
 }
 
 async function createSpreadsheet() {
@@ -1085,6 +1090,90 @@ async function ensureSubscriberSheetPresentationSafely(sheets, spreadsheetId) {
     await ensureSubscriberSheetPresentation(sheets, spreadsheetId);
   } catch (error) {
     logToFile(`[sheet-sync] Ensure subscriber sheet presentation failed: ${error.message}`, 'ERROR').catch(() => {});
+  }
+}
+
+async function ensureRedeemerAccountsSheetPresentation(sheets, spreadsheetId) {
+  const sheet = await getSheetMetadata(sheets, spreadsheetId, SHEET_NAMES.RedeemerAccounts);
+  await runGoogleRequest(
+    () => sheets.spreadsheets.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        requests: [
+          {
+            updateSheetProperties: {
+              properties: {
+                sheetId: sheet.properties.sheetId,
+                gridProperties: {
+                  frozenRowCount: 1,
+                },
+              },
+              fields: 'gridProperties.frozenRowCount',
+            },
+          },
+          {
+            repeatCell: {
+              range: {
+                sheetId: sheet.properties.sheetId,
+                startRowIndex: 0,
+                endRowIndex: 1,
+              },
+              cell: {
+                userEnteredFormat: {
+                  backgroundColor: {
+                    red: 0.89,
+                    green: 0.93,
+                    blue: 0.98,
+                  },
+                  textFormat: {
+                    bold: true,
+                    foregroundColor: {
+                      red: 0.12,
+                      green: 0.24,
+                      blue: 0.36,
+                    },
+                  },
+                },
+              },
+              fields: 'userEnteredFormat(backgroundColor,textFormat.bold,textFormat.foregroundColor)',
+            },
+          },
+          {
+            autoResizeDimensions: {
+              dimensions: {
+                sheetId: sheet.properties.sheetId,
+                dimension: 'COLUMNS',
+                startIndex: 0,
+                endIndex: 12,
+              },
+            },
+          },
+          {
+            updateDimensionProperties: {
+              range: {
+                sheetId: sheet.properties.sheetId,
+                dimension: 'COLUMNS',
+                startIndex: 6,
+                endIndex: 10,
+              },
+              properties: {
+                pixelSize: 170,
+              },
+              fields: 'pixelSize',
+            },
+          },
+        ],
+      },
+    }),
+    { label: 'Ensure redeemer account sheet presentation' },
+  );
+}
+
+async function ensureRedeemerAccountsSheetPresentationSafely(sheets, spreadsheetId) {
+  try {
+    await ensureRedeemerAccountsSheetPresentation(sheets, spreadsheetId);
+  } catch (error) {
+    logToFile(`[sheet-sync] Ensure redeemer account sheet presentation failed: ${error.message}`, 'ERROR').catch(() => {});
   }
 }
 
@@ -2316,45 +2405,8 @@ async function readLegacyRedeemerAccountSessions() {
     .filter((row) => row.accountId && row.sessionStateEnc);
 }
 
-function formatRedeemerDateTime(value) {
-  if (!value) {
-    return '';
-  }
-
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return '';
-  }
-
-  const formatter = new Intl.DateTimeFormat('ru-RU', {
-    timeZone: 'Europe/Moscow',
-    day: '2-digit',
-    month: 'long',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  });
-  const parts = Object.fromEntries(
-    formatter.formatToParts(date)
-      .filter((part) => part.type !== 'literal')
-      .map((part) => [part.type, part.value]),
-  );
-
-  return `${parts.day} ${parts.month} ${parts.year} ${parts.hour}:${parts.minute}:${parts.second} GMT+3`;
-}
-
 function formatRedeemerSheetTimestamp(value) {
-  const normalized = String(value || '').trim();
-  if (!normalized) {
-    return '';
-  }
-
-  const parsed = Date.parse(normalized);
-  return Number.isFinite(parsed)
-    ? new Date(parsed).toISOString()
-    : normalized;
+  return normalizeSheetTimestamp(value);
 }
 
 function normalizeRedeemerSheetAccountId(value) {
@@ -2371,7 +2423,7 @@ function normalizeRedeemerSheetText(value) {
 
 function toRedeemerSheetTimeMs(value) {
   const normalized = formatRedeemerSheetTimestamp(value);
-  const parsed = Date.parse(normalized);
+  const parsed = parseSheetDateMs(normalized);
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
@@ -2436,10 +2488,10 @@ function buildRedeemerSheetRowValues(record) {
     normalizeRedeemerSheetText(record.games),
     normalizeRedeemerSheetText(record.server),
     formatRedeemerSessionCell(record.sessionStateEnc),
-    formatRedeemerSheetTimestamp(record.connectedAt),
-    formatRedeemerSheetTimestamp(record.lastSessionSaveAt),
-    formatRedeemerSheetTimestamp(record.lastRedeemAttemptAt),
-    formatRedeemerSheetTimestamp(record.lastSessionCheckAt),
+    formatSheetDate(record.connectedAt),
+    formatSheetDate(record.lastSessionSaveAt),
+    formatSheetDate(record.lastRedeemAttemptAt),
+    formatSheetDate(record.lastSessionCheckAt),
     normalizeRedeemerSheetText(record.status),
     normalizeRedeemerSheetText(record.statusDetails),
   ]];
@@ -2638,6 +2690,7 @@ async function syncRedeemerAccountsSheet(accounts) {
     accountStatus: row[10] || '',
     accountStatusDetails: row[11] || '',
   })));
+  await ensureRedeemerAccountsSheetPresentationSafely(sheets, spreadsheetId);
 
   return rows;
 }
@@ -2705,18 +2758,86 @@ async function patchRedeemerAccountsSheet(accountPatches) {
       games: nextRecord.games,
       server: nextRecord.server,
       sessionStateEnc: nextRecord.sessionStateEnc,
-      addedAt: nextRecord.connectedAt,
-      updatedAt: nextRecord.lastSessionSaveAt,
-      lastLoginAt: nextRecord.lastSessionSaveAt,
-      lastRedeemAttemptAt: nextRecord.lastRedeemAttemptAt,
-      lastSessionCheckAt: nextRecord.lastSessionCheckAt,
+      addedAt: formatSheetDate(nextRecord.connectedAt),
+      updatedAt: formatSheetDate(nextRecord.lastSessionSaveAt),
+      lastLoginAt: formatSheetDate(nextRecord.lastSessionSaveAt),
+      lastRedeemAttemptAt: formatSheetDate(nextRecord.lastRedeemAttemptAt),
+      lastSessionCheckAt: formatSheetDate(nextRecord.lastSessionCheckAt),
       accountStatus: nextRecord.status,
       accountStatusDetails: nextRecord.statusDetails,
     };
   });
   setRedeemerAccountRowsCache(patchedRows);
+  await ensureRedeemerAccountsSheetPresentationSafely(sheets, spreadsheetId);
 
   return batchUpdates.length;
+}
+
+async function normalizeRedeemerAccountSheetDates() {
+  const { sheets, spreadsheetId } = await ensureSheetsReady();
+  const existingRows = await getRedeemerAccountRowsCached({ forceRefresh: true });
+  const dateColumns = [
+    { columnIndex: 6, field: 'addedAt' },
+    { columnIndex: 7, field: 'updatedAt' },
+    { columnIndex: 8, field: 'lastRedeemAttemptAt' },
+    { columnIndex: 9, field: 'lastSessionCheckAt' },
+  ];
+  const batchUpdates = [];
+  let migratedRows = 0;
+  let updatedCells = 0;
+
+  for (const row of existingRows) {
+    let rowChanged = false;
+
+    for (const { columnIndex, field } of dateColumns) {
+      const currentValue = String(row[field] || '').trim();
+      if (!currentValue) {
+        continue;
+      }
+
+      const formattedValue = formatSheetDate(currentValue);
+      if (!formattedValue || formattedValue === currentValue) {
+        continue;
+      }
+
+      batchUpdates.push({
+        range: `${SHEET_NAMES.RedeemerAccounts}!${columnNumberToLetters(columnIndex + 1)}${row.rowNumber}`,
+        values: [[formattedValue]],
+      });
+      row[field] = formattedValue;
+      if (field === 'updatedAt') {
+        row.lastLoginAt = formattedValue;
+      }
+      rowChanged = true;
+      updatedCells += 1;
+    }
+
+    if (rowChanged) {
+      migratedRows += 1;
+    }
+  }
+
+  if (batchUpdates.length > 0) {
+    await runGoogleRequest(
+      () => sheets.spreadsheets.values.batchUpdate({
+        spreadsheetId,
+        requestBody: {
+          valueInputOption: 'RAW',
+          data: batchUpdates,
+        },
+      }),
+      { label: `Normalize ${batchUpdates.length} redeemer account date cell(s)` },
+    );
+    setRedeemerAccountRowsCache(existingRows);
+  }
+
+  await ensureRedeemerAccountsSheetPresentationSafely(sheets, spreadsheetId);
+
+  return {
+    migratedRows,
+    updatedCells,
+    totalRows: existingRows.length,
+  };
 }
 
 export const ImportCodeGI = (data) => importCodes(SHEET_NAMES.Genshin_Impact_Codes, data);
@@ -2751,6 +2872,7 @@ export const MigrateSubscribersSheetSchema = () => migrateSubscribersSheetSchema
 export const ListRedeemerAccounts = () => getRedeemerAccountRows();
 export const ReplaceRedeemerAccountsSheet = (accounts) => syncRedeemerAccountsSheet(accounts);
 export const PatchRedeemerAccountsSheet = (accountPatches) => patchRedeemerAccountsSheet(accountPatches);
+export const NormalizeRedeemerAccountSheetDates = () => normalizeRedeemerAccountSheetDates();
 export const ReadLegacyRedeemerAccountSessions = () => readLegacyRedeemerAccountSessions();
 export const CleanSuspiciousCodeDescriptions = () => cleanSuspiciousCodeDescriptions();
 export const CleanupMalformedPromoCodeRows = () => cleanupAllMalformedPromoCodeRows();

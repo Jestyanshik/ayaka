@@ -8,6 +8,7 @@ import {
   ReadLegacyRedeemerAccountSessions,
   ReplaceRedeemerAccountsSheet,
 } from '../database.js';
+import { normalizeSheetTimestamp } from '../sheetDate.js';
 import { decryptSessionState, encryptSessionState } from './encryption.js';
 import { getRedeemGame, REDEEM_GAME_KEYS } from './constants.js';
 import { resolveHoYoverseAccountProfile } from './sessionProfile.js';
@@ -58,17 +59,7 @@ function sanitizeAccountId(accountId) {
 }
 
 function normalizeTimestampValue(value) {
-  const normalized = String(value || '').trim();
-  if (!normalized) {
-    return '';
-  }
-
-  const parsed = Date.parse(normalized);
-  if (!Number.isFinite(parsed)) {
-    return normalized;
-  }
-
-  return new Date(parsed).toISOString();
+  return normalizeSheetTimestamp(value);
 }
 
 async function ensureRedeemerStorage() {
