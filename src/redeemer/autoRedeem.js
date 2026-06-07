@@ -1,6 +1,7 @@
 import * as CONSTS from '../consts.js';
 import fs from 'node:fs';
 import path from 'node:path';
+import { projectRoot } from '../config.js';
 import {
   GetCurrentActiveCodesGI,
   GetCurrentActiveCodesHSR,
@@ -40,7 +41,7 @@ const VALIDATION_LABEL_FALLBACKS = {
   hsr: [],
   zzz: [],
 };
-const SUBSCRIBER_BACKFILL_CACHE_PATH = path.join(process.cwd(), 'data', 'subscriber-active-code-backfill.json');
+const SUBSCRIBER_BACKFILL_CACHE_PATH = path.join(projectRoot, 'data', 'subscriber-active-code-backfill.json');
 
 async function getSubscriberPreferencesMap() {
   const subscriberRows = await listSubscriberRows();

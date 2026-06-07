@@ -1,6 +1,7 @@
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { files } from '../config.js';
+import { sendDirectMessage } from '../discordClient.js';
 import { logToFile } from '../logger.js';
 import {
   ListRedeemerAccounts,
@@ -142,6 +143,7 @@ function normalizeSheetAccountRow(row) {
     lastSessionSaveAt: normalizeTimestampValue(row.updatedAt || row.lastLoginAt || ''),
     lastRedeemAttemptAt: normalizeTimestampValue(row.lastRedeemAttemptAt),
     lastSessionCheckAt: normalizeTimestampValue(row.lastSessionCheckAt),
+    statusUpdatedAt: normalizeTimestampValue(row.statusUpdatedAt || ''),
     accountStatus: normalizeAccountStatus(row.accountStatus, ''),
     accountStatusDetails: normalizeAccountStatusDetails(row.accountStatusDetails, ''),
     createdAt: normalizeTimestampValue(row.addedAt),
@@ -163,7 +165,7 @@ function mergeAccountFromSheet(sheetAccount, fallbackAccount) {
     server: sheetAccount.server || fallbackAccount?.server || '',
     hoyoverseAccountName: fallbackAccount?.hoyoverseAccountName || sheetAccount.hoyoverseAccountName || '',
     hoyoverseAccountId: fallbackAccount?.hoyoverseAccountId || '',
-    sessionStateEnc: fallbackAccount?.sessionStateEnc || sheetAccount.sessionStateEnc || '',
+    sessionStateEnc: sheetAccount.sessionStateEnc || fallbackAccount?.sessionStateEnc || '',
     connectedAt: pickLatestTimeValue(
       fallbackAccount?.connectedAt || fallbackAccount?.createdAt || '',
       sheetAccount.connectedAt || '',
@@ -179,6 +181,10 @@ function mergeAccountFromSheet(sheetAccount, fallbackAccount) {
     lastSessionCheckAt: pickLatestTimeValue(
       fallbackAccount?.lastSessionCheckAt || '',
       sheetAccount.lastSessionCheckAt || '',
+    ),
+    statusUpdatedAt: pickLatestTimeValue(
+      fallbackAccount?.statusUpdatedAt || '',
+      sheetAccount.statusUpdatedAt || '',
     ),
     accountStatus: normalizeAccountStatus(sheetAccount.accountStatus, fallbackAccount?.accountStatus || ''),
     accountStatusDetails: normalizeAccountStatusDetails(sheetAccount.accountStatusDetails, fallbackAccount?.accountStatusDetails || ''),
@@ -252,6 +258,7 @@ async function migrateMissingSessionsFromLegacySheet(data) {
       account.lastSessionSaveAt = account.lastSessionSaveAt || legacy.updatedAt || legacy.lastLoginAt;
       account.lastRedeemAttemptAt = account.lastRedeemAttemptAt || legacy.lastRedeemAttemptAt || '';
       account.lastSessionCheckAt = account.lastSessionCheckAt || legacy.lastSessionCheckAt || '';
+      account.statusUpdatedAt = account.statusUpdatedAt || legacy.statusUpdatedAt || '';
       account.accountStatus = normalizeAccountStatus(account.accountStatus, legacy.accountStatus || '');
       account.accountStatusDetails = normalizeAccountStatusDetails(account.accountStatusDetails, legacy.accountStatusDetails || '');
       account.createdAt = account.createdAt || legacy.createdAt;
@@ -362,6 +369,7 @@ function mergeAccountRecord(current, updates) {
     lastSessionSaveAt: pickLatestTimeValue(current?.lastSessionSaveAt || current?.lastLoginAt || current?.updatedAt || '', updates?.lastSessionSaveAt || ''),
     lastRedeemAttemptAt: pickLatestTimeValue(current?.lastRedeemAttemptAt || '', updates?.lastRedeemAttemptAt || ''),
     lastSessionCheckAt: pickLatestTimeValue(current?.lastSessionCheckAt || '', updates?.lastSessionCheckAt || ''),
+    statusUpdatedAt: pickLatestTimeValue(current?.statusUpdatedAt || '', updates?.statusUpdatedAt || ''),
     updatedAt: pickLatestTimeValue(current?.updatedAt || '', updates?.updatedAt || nowIso()),
     createdAt: current?.createdAt || updates?.createdAt || '',
     accountStatus: Object.prototype.hasOwnProperty.call(updates || {}, 'accountStatus')
@@ -420,6 +428,7 @@ function buildRedeemerAccountSheetPatch(updates) {
     'lastSessionSaveAt',
     'lastRedeemAttemptAt',
     'lastSessionCheckAt',
+    'statusUpdatedAt',
     'accountStatus',
     'accountStatusDetails',
   ];
@@ -454,6 +463,7 @@ function mapSheetAccount(row) {
     lastSessionSaveAt: normalizeTimestampValue(row.lastSessionSaveAt || row.lastLoginAt || row.updatedAt || ''),
     lastRedeemAttemptAt: normalizeTimestampValue(row.lastRedeemAttemptAt || ''),
     lastSessionCheckAt: normalizeTimestampValue(row.lastSessionCheckAt || ''),
+    statusUpdatedAt: normalizeTimestampValue(row.statusUpdatedAt || ''),
     accountStatus: normalizeAccountStatus(row.accountStatus, ''),
     accountStatusDetails: normalizeAccountStatusDetails(row.accountStatusDetails, ''),
     createdAt: normalizeTimestampValue(row.createdAt || ''),
@@ -628,6 +638,7 @@ export async function upsertRedeemerAccount({
       lastSessionSaveAt: storageState ? timestamp : (existing?.lastSessionSaveAt || existing?.lastLoginAt || existing?.updatedAt || ''),
       lastRedeemAttemptAt: existing?.lastRedeemAttemptAt || '',
       lastSessionCheckAt: existing?.lastSessionCheckAt || '',
+      statusUpdatedAt: timestamp,
       accountStatus: normalizeAccountStatus(accountStatus, storageState ? 'working' : (existing?.accountStatus || '')),
       accountStatusDetails: storageState
         ? ''
@@ -766,14 +777,24 @@ export async function updateRedeemerAccountStatus(accountId, accountStatus, extr
 
   return updateRedeemerAccountsByPredicate(
     (account) => account.id === normalizedAccountId,
-    (account) => ({
-      ...extraUpdates,
-      accountStatus: normalizeAccountStatus(statusCode, account.accountStatus || ''),
-      accountStatusDetails: Object.prototype.hasOwnProperty.call(extraUpdates, 'accountStatusDetails')
+    (account) => {
+      const nextStatus = normalizeAccountStatus(statusCode, account.accountStatus || '');
+      const nextDetails = Object.prototype.hasOwnProperty.call(extraUpdates, 'accountStatusDetails')
         || typeof accountStatus === 'object'
         ? statusDetails
-        : normalizeAccountStatusDetails(account.accountStatusDetails || '', ''),
-    }),
+        : normalizeAccountStatusDetails(account.accountStatusDetails || '', '');
+      const statusChanged = nextStatus !== normalizeAccountStatus(account.accountStatus, '')
+        || nextDetails !== normalizeAccountStatusDetails(account.accountStatusDetails || '', '');
+
+      return {
+        ...extraUpdates,
+        statusUpdatedAt: Object.prototype.hasOwnProperty.call(extraUpdates, 'statusUpdatedAt')
+          ? normalizeTimestampValue(extraUpdates.statusUpdatedAt)
+          : (statusChanged ? nowIso() : (account.statusUpdatedAt || '')),
+        accountStatus: nextStatus,
+        accountStatusDetails: nextDetails,
+      };
+    },
   );
 }
 
@@ -831,6 +852,124 @@ export async function updateRedeemerAccountConnectedAt(accountId, connectedAt = 
       connectedAt: normalizeTimestampValue(connectedAt),
     }),
   );
+}
+
+function isReconnectCleanupStatus(status) {
+  const normalized = String(status || '').trim().toLowerCase();
+  return normalized === 'reconnect_required'
+    || normalized === 'not_authenticated'
+    || normalized === 'session_invalid';
+}
+
+function isValidationOrSystemAccount(account) {
+  return String(account?.id || '').trim().toLowerCase().startsWith('validation-');
+}
+
+function buildReconnectCleanupDmText(account) {
+  const label = String(account?.label || account?.id || 'account').trim();
+  return [
+    `Ваш аккаунт ${label} был удалён из автоактивации промокодов, потому что он 3 дня находился в статусе reconnect_required и не был переподключён.`,
+    '',
+    'Если хотите снова использовать автоактивацию, подключите аккаунт заново через /redeem-connect.',
+  ].join('\n');
+}
+
+export async function cleanupExpiredReconnectRequiredAccounts({
+  maxAgeMs = 3 * 24 * 60 * 60 * 1000,
+  logToFile: cleanupLogToFile = logToFile,
+} = {}) {
+  const mutation = await runRedeemerMutation(async () => {
+    const fallback = await hydrateAccountsFromSheetIfNeeded(await readFallbackAccountsFile());
+    const nowMs = Date.now();
+    const removableAccounts = [];
+    const skippedAccounts = [];
+
+    for (const account of fallback.accounts) {
+      const mapped = mapSheetAccount(account);
+      if (!isReconnectCleanupStatus(mapped.accountStatus)) {
+        continue;
+      }
+
+      if (isValidationOrSystemAccount(mapped)) {
+        skippedAccounts.push({ account: mapped, reason: 'validation_account' });
+        continue;
+      }
+
+      const ownerUserId = String(mapped.ownerUserId || '').trim();
+      if (!ownerUserId) {
+        skippedAccounts.push({ account: mapped, reason: 'missing_owner_user_id' });
+        continue;
+      }
+
+      const statusUpdatedAtMs = Date.parse(String(mapped.statusUpdatedAt || '').trim());
+      if (!Number.isFinite(statusUpdatedAtMs)) {
+        skippedAccounts.push({ account: mapped, reason: 'missing_status_updated_at' });
+        continue;
+      }
+
+      if ((nowMs - statusUpdatedAtMs) < maxAgeMs) {
+        continue;
+      }
+
+      removableAccounts.push(mapped);
+    }
+
+    if (removableAccounts.length === 0) {
+      return {
+        removedAccounts: [],
+        skippedAccounts,
+        syncData: null,
+      };
+    }
+
+    const removableIds = new Set(removableAccounts.map((account) => account.id));
+    fallback.accounts = fallback.accounts.filter((account) => !removableIds.has(account.id));
+    await writeFallbackAccountsFile(fallback);
+
+    return {
+      removedAccounts: removableAccounts,
+      skippedAccounts,
+      syncData: fallback,
+    };
+  });
+
+  for (const skipped of mutation.skippedAccounts || []) {
+    if (skipped.reason === 'missing_owner_user_id') {
+      cleanupLogToFile(
+        `Reconnect cleanup skipped for account ${skipped.account.id}: owner Discord id is missing, account will not be auto-deleted.`,
+        'WARN',
+      );
+      continue;
+    }
+
+    if (skipped.reason === 'missing_status_updated_at') {
+      cleanupLogToFile(
+        `Reconnect cleanup skipped for account ${skipped.account.id}: statusUpdatedAt is missing or invalid, account will not be auto-deleted.`,
+        'WARN',
+      );
+    }
+  }
+
+  if (mutation.syncData) {
+    await persistAccountsWithBestEffort(mutation.syncData);
+  }
+
+  for (const account of mutation.removedAccounts || []) {
+    const ownerUserId = String(account.ownerUserId || '').trim();
+    if (!ownerUserId) {
+      continue;
+    }
+
+    sendDirectMessage(ownerUserId, buildReconnectCleanupDmText(account)).catch((error) => {
+      cleanupLogToFile(`Failed to send reconnect cleanup DM to ${ownerUserId} for account ${account.id}: ${error.message}`, 'ERROR');
+    });
+  }
+
+  return {
+    removedCount: mutation.removedAccounts?.length || 0,
+    removedAccountIds: (mutation.removedAccounts || []).map((account) => account.id),
+    skippedCount: mutation.skippedAccounts?.length || 0,
+  };
 }
 
 export async function loadRedeemerAccount(accountId) {

@@ -12,8 +12,8 @@ import { runParserScript } from './parserRunner.js';
 import { startRedditPoster } from './redditParser.js';
 import { buildGameJobs } from './gameCatalog.js';
 import { setDiscordClient } from './discordClient.js';
+import { cleanupExpiredReconnectRequiredAccounts } from './redeemer/accountStore.js';
 import {
-  backfillActiveCodesForEligibleSubscribers,
   revalidateActiveGenshinCodes,
   revalidateActiveHSRCodes,
   revalidateActiveZZZCodes,
@@ -74,6 +74,7 @@ export class DiscordBot {
     this.runDailyCodeRevalidation = this.runDailyCodeRevalidation.bind(this);
     this.runDailyMaintenance = this.runDailyMaintenance.bind(this);
     this.runDailySessionCheck = this.runDailySessionCheck.bind(this);
+    this.runReconnectCleanup = this.runReconnectCleanup.bind(this);
     this.scheduleDailyCodeRevalidation = this.scheduleDailyCodeRevalidation.bind(this);
     this.scheduleDailySessionCheck = this.scheduleDailySessionCheck.bind(this);
     this.codeCheckInProgress = false;
@@ -86,6 +87,8 @@ export class DiscordBot {
       } catch (error) {
         logToFile(`Channel fetch error: ${error.message}`, 'ERROR');
       }
+
+      await this.runReconnectCleanup('startup');
     });
 
     this.client.on('interactionCreate', this.handleInteractions);
@@ -122,7 +125,6 @@ export class DiscordBot {
       ]));
 
       await Promise.all(gameJobs.map((job) => this.processGameCodes(job)));
-      await backfillActiveCodesForEligibleSubscribers(logPromoRedeem);
     } catch (error) {
       logToFile(`Critical interval error: ${error.message}`, 'ERROR');
       sendErrorReport(`Critical interval error: ${error.stack || error.message}`, {
@@ -198,6 +200,7 @@ export class DiscordBot {
     try {
       logToFile('Starting daily 03:00 MSK cookie/session check...').catch(() => {});
       await runScheduledRedeemerSessionCheck(logToFile);
+      await this.runReconnectCleanup('daily-session-check');
       logToFile('Daily 03:00 MSK cookie/session check finished.').catch(() => {});
     } catch (error) {
       logToFile(`Daily 03:00 MSK cookie/session check failed: ${error.message}`, 'ERROR').catch(() => {});
@@ -205,6 +208,17 @@ export class DiscordBot {
         title: 'Daily session check failure',
         fileName: 'daily-session-check-failure.txt',
       }).catch(() => {});
+    }
+  }
+
+  async runReconnectCleanup(trigger = 'manual') {
+    try {
+      const cleanup = await cleanupExpiredReconnectRequiredAccounts({ logToFile });
+      logToFile(
+        `Reconnect cleanup finished: trigger=${trigger} removed=${cleanup.removedCount} skipped=${cleanup.skippedCount}.`,
+      ).catch(() => {});
+    } catch (error) {
+      logToFile(`Reconnect cleanup failed: trigger=${trigger} error=${error.message}`, 'ERROR').catch(() => {});
     }
   }
 

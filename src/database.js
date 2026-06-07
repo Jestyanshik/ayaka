@@ -43,10 +43,14 @@ const SHEET_HEADERS = {
     'Last session save',
     'Last redeem attempt',
     'Last session check at',
+    'Status updated at',
     'Status',
     'Status details',
   ]],
 };
+
+const REDEEMER_ACCOUNT_SHEET_COLUMN_COUNT = SHEET_HEADERS.redeemerAccounts[0].length;
+const REDEEMER_ACCOUNT_SHEET_LAST_COLUMN = columnNumberToLetters(REDEEMER_ACCOUNT_SHEET_COLUMN_COUNT);
 
 let sheetsClientPromise;
 let driveClientPromise;
@@ -806,6 +810,9 @@ async function ensureSheetsReady() {
         await ensureSheetExists(sheets, spreadsheetId, sheetTitle);
       }
 
+      await ensureSubscriberSheetPresentationSafely(sheets, spreadsheetId);
+      await ensureRedeemerAccountsSheetPresentationSafely(sheets, spreadsheetId);
+
       return { sheets, spreadsheetId };
     })().catch((error) => {
       sheetsReadyPromise = undefined;
@@ -1197,6 +1204,7 @@ async function ensureSubscriberSheetPresentation(sheets, spreadsheetId) {
 async function ensureSubscriberSheetPresentationSafely(sheets, spreadsheetId) {
   try {
     await ensureSubscriberSheetPresentation(sheets, spreadsheetId);
+    await refreshSubscriberToggleFormatting(sheets, spreadsheetId);
   } catch (error) {
     logToFile(`[sheet-sync] Ensure subscriber sheet presentation failed: ${error.message}`, 'ERROR').catch(() => {});
   }
@@ -1253,7 +1261,7 @@ async function ensureRedeemerAccountsSheetPresentation(sheets, spreadsheetId) {
                 sheetId: sheet.properties.sheetId,
                 dimension: 'COLUMNS',
                 startIndex: 0,
-                endIndex: 12,
+                endIndex: REDEEMER_ACCOUNT_SHEET_COLUMN_COUNT,
               },
             },
           },
@@ -1263,7 +1271,7 @@ async function ensureRedeemerAccountsSheetPresentation(sheets, spreadsheetId) {
                 sheetId: sheet.properties.sheetId,
                 dimension: 'COLUMNS',
                 startIndex: 6,
-                endIndex: 10,
+                endIndex: 11,
               },
               properties: {
                 pixelSize: 170,
@@ -1350,6 +1358,26 @@ async function formatSubscriberToggleCells(sheets, spreadsheetId, updates) {
     }),
     { label: `Format ${updates.length} subscriber toggle row(s)` },
   );
+}
+
+async function refreshSubscriberToggleFormatting(sheets, spreadsheetId) {
+  const response = await runGoogleRequest(
+    () => sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: `${SHEET_NAMES.Subscribers}!A2:L`,
+    }),
+    { label: 'Read subscriber rows for toggle formatting refresh' },
+  ).catch(() => ({ data: {} }));
+
+  const rows = response.data.values ?? [];
+  const updates = rows
+    .map((row, index) => ({
+      rowNumber: index + 2,
+      values: (Array.isArray(row) ? row : []).slice(SUBSCRIBER_BOOLEAN_COLUMN_START, SUBSCRIBER_BOOLEAN_COLUMN_END),
+    }))
+    .filter(({ values }) => values.some((value) => String(value ?? '').trim() !== ''));
+
+  await formatSubscriberToggleCells(sheets, spreadsheetId, updates);
 }
 
 async function sortPromoCodeSheetByActive(sheets, spreadsheetId, sheetTitle) {
@@ -2389,21 +2417,24 @@ async function getRedeemerAccountRows() {
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${SHEET_NAMES.RedeemerAccounts}!A2:L`,
+      range: `${SHEET_NAMES.RedeemerAccounts}!A2:${REDEEMER_ACCOUNT_SHEET_LAST_COLUMN}`,
     }),
     { label: 'Read redeemer account rows' },
   ).catch(() => ({ data: {} }));
 
   const rows = response.data.values ?? [];
   return rows.map((row, index) => {
-    const isCurrentFormat = row.length >= 6
+    const isCurrentFormatWithSession = row.length >= 6
       && isEncryptedSessionCell(row[5])
       && !isEncryptedSessionCell(row[4])
       && !isEncryptedSessionCell(row[3]);
+    const isCurrentFormatWithSessionAndStatusUpdatedAt = row.length >= 13
+      && isCurrentFormatWithSession;
+    const isCurrentFormatWithoutSession = row.length >= 11
+      && !isEncryptedSessionCell(row[5]);
     const isLegacyFormat = /^\d{15,20}-/u.test(row[0] || '') || row.length >= 9;
 
-    if (isCurrentFormat) {
-      const hasSessionCheckColumn = row.length >= 12;
+    if (isCurrentFormatWithSession) {
       return {
         rowNumber: index + 2,
         accountId: normalizeRedeemerSheetAccountId(row[0]),
@@ -2417,9 +2448,32 @@ async function getRedeemerAccountRows() {
         updatedAt: row[7]?.trim() || '',
         lastLoginAt: row[7]?.trim() || '',
         lastRedeemAttemptAt: row[8]?.trim() || '',
-        lastSessionCheckAt: hasSessionCheckColumn ? row[9]?.trim() || '' : '',
-        accountStatus: row[hasSessionCheckColumn ? 10 : 9]?.trim() || '',
-        accountStatusDetails: row[hasSessionCheckColumn ? 11 : 10]?.trim() || '',
+        lastSessionCheckAt: row[9]?.trim() || '',
+        statusUpdatedAt: isCurrentFormatWithSessionAndStatusUpdatedAt ? row[10]?.trim() || '' : '',
+        accountStatus: row[isCurrentFormatWithSessionAndStatusUpdatedAt ? 11 : 10]?.trim() || '',
+        accountStatusDetails: row[isCurrentFormatWithSessionAndStatusUpdatedAt ? 12 : 11]?.trim() || '',
+      };
+    }
+
+    if (isCurrentFormatWithoutSession) {
+      const hasStatusUpdatedAtColumn = row.length >= 12;
+      return {
+        rowNumber: index + 2,
+        accountId: normalizeRedeemerSheetAccountId(row[0]),
+        discordUsername: row[1]?.trim() || '',
+        discordId: row[2]?.trim() || '',
+        hoyoverseAccountName: '',
+        games: row[3]?.trim() || '',
+        server: row[4]?.trim() || '',
+        sessionStateEnc: '',
+        addedAt: row[5]?.trim() || '',
+        updatedAt: row[6]?.trim() || '',
+        lastLoginAt: row[6]?.trim() || '',
+        lastRedeemAttemptAt: row[7]?.trim() || '',
+        lastSessionCheckAt: row[8]?.trim() || '',
+        statusUpdatedAt: hasStatusUpdatedAtColumn ? row[9]?.trim() || '' : '',
+        accountStatus: row[hasStatusUpdatedAtColumn ? 10 : 9]?.trim() || '',
+        accountStatusDetails: row[hasStatusUpdatedAtColumn ? 11 : 10]?.trim() || '',
       };
     }
 
@@ -2442,8 +2496,9 @@ async function getRedeemerAccountRows() {
         lastLoginAt,
         lastRedeemAttemptAt: row[10]?.trim() || '',
         lastSessionCheckAt: row[11]?.trim() || '',
-        accountStatus: row[12]?.trim() || '',
-        accountStatusDetails: row[13]?.trim() || '',
+        statusUpdatedAt: row[12]?.trim() || '',
+        accountStatus: row[13]?.trim() || row[12]?.trim() || '',
+        accountStatusDetails: row[14]?.trim() || row[13]?.trim() || '',
       };
     }
 
@@ -2461,8 +2516,9 @@ async function getRedeemerAccountRows() {
       lastLoginAt: row[7]?.trim() || '',
       lastRedeemAttemptAt: row[8]?.trim() || '',
       lastSessionCheckAt: row[9]?.trim() || '',
-      accountStatus: row[10]?.trim() || '',
-      accountStatusDetails: row[11]?.trim() || '',
+      statusUpdatedAt: row[10]?.trim() || '',
+      accountStatus: row[11]?.trim() || row[10]?.trim() || '',
+      accountStatusDetails: row[12]?.trim() || row[11]?.trim() || '',
     };
   }).filter((row) => row.discordId || row.accountId);
 }
@@ -2491,12 +2547,60 @@ async function getRedeemerAccountRowsCached({ forceRefresh = false } = {}) {
   return cloneRedeemerAccountRows(rows);
 }
 
+async function compactRedeemerAccountsSheetRows(sheets, spreadsheetId) {
+  const response = await runGoogleRequest(
+    () => sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: `${SHEET_NAMES.RedeemerAccounts}!A2:${REDEEMER_ACCOUNT_SHEET_LAST_COLUMN}`,
+    }),
+    { label: 'Read raw redeemer account rows for compaction' },
+  ).catch(() => ({ data: {} }));
+
+  const rawRows = response.data.values ?? [];
+  const rowsToDelete = rawRows
+    .map((row, index) => {
+      const hasVisibleData = (Array.isArray(row) ? row : []).some((cell) => String(cell || '').trim());
+      return hasVisibleData ? null : index + 2;
+    })
+    .filter((rowNumber) => Number.isInteger(rowNumber))
+    .sort((left, right) => right - left);
+
+  if (rowsToDelete.length === 0) {
+    return 0;
+  }
+
+  const sheet = await getSheetMetadata(sheets, spreadsheetId, SHEET_NAMES.RedeemerAccounts);
+  await runGoogleRequest(
+    () => sheets.spreadsheets.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        requests: rowsToDelete.map((rowNumber) => ({
+          deleteDimension: {
+            range: {
+              sheetId: sheet.properties.sheetId,
+              dimension: 'ROWS',
+              startIndex: rowNumber - 1,
+              endIndex: rowNumber,
+            },
+          },
+        })),
+      },
+    }),
+    { label: `Compact ${rowsToDelete.length} blank redeemer account row(s)` },
+  );
+
+  invalidateRedeemerAccountRowsCache();
+  const compactedRows = await getRedeemerAccountRowsCached({ forceRefresh: true });
+  setRedeemerAccountRowsCache(compactedRows);
+  return rowsToDelete.length;
+}
+
 async function readLegacyRedeemerAccountSessions() {
   const { sheets, spreadsheetId } = await ensureSheetsReady();
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${SHEET_NAMES.RedeemerAccounts}!A2:L`,
+      range: `${SHEET_NAMES.RedeemerAccounts}!A2:${REDEEMER_ACCOUNT_SHEET_LAST_COLUMN}`,
     }),
     { label: 'Read legacy redeemer account rows' },
   ).catch(() => ({ data: {} }));
@@ -2509,7 +2613,7 @@ async function readLegacyRedeemerAccountSessions() {
         && !isEncryptedSessionCell(row[4])
         && !isEncryptedSessionCell(row[3]);
       if (isCurrentFormat) {
-        const hasSessionCheckColumn = row.length >= 12;
+        const hasStatusUpdatedAtColumn = row.length >= 13;
         return {
           accountId: normalizeRedeemerSheetAccountId(row[0]),
           ownerUserId: row[2]?.trim() || '',
@@ -2521,9 +2625,10 @@ async function readLegacyRedeemerAccountSessions() {
           updatedAt: row[7]?.trim() || '',
           lastLoginAt: row[7]?.trim() || '',
           lastRedeemAttemptAt: row[8]?.trim() || '',
-          lastSessionCheckAt: hasSessionCheckColumn ? row[9]?.trim() || '' : '',
-          accountStatus: row[hasSessionCheckColumn ? 10 : 9]?.trim() || '',
-          accountStatusDetails: row[hasSessionCheckColumn ? 11 : 10]?.trim() || '',
+          lastSessionCheckAt: row[9]?.trim() || '',
+          statusUpdatedAt: hasStatusUpdatedAtColumn ? row[10]?.trim() || '' : '',
+          accountStatus: row[hasStatusUpdatedAtColumn ? 11 : 10]?.trim() || '',
+          accountStatusDetails: row[hasStatusUpdatedAtColumn ? 12 : 11]?.trim() || '',
         };
       }
 
@@ -2543,8 +2648,9 @@ async function readLegacyRedeemerAccountSessions() {
         lastLoginAt,
         lastRedeemAttemptAt: row[10]?.trim() || '',
         lastSessionCheckAt: row[11]?.trim() || '',
-        accountStatus: row[12]?.trim() || '',
-        accountStatusDetails: row[13]?.trim() || '',
+        statusUpdatedAt: row[12]?.trim() || '',
+        accountStatus: row[13]?.trim() || row[12]?.trim() || '',
+        accountStatusDetails: row[14]?.trim() || row[13]?.trim() || '',
       };
     })
     .filter((row) => row.accountId && row.sessionStateEnc);
@@ -2607,6 +2713,7 @@ function normalizeRedeemerSheetRowRecord(row) {
     lastSessionSaveAt: formatRedeemerSheetTimestamp(row.updatedAt || row.lastLoginAt || ''),
     lastRedeemAttemptAt: formatRedeemerSheetTimestamp(row.lastRedeemAttemptAt),
     lastSessionCheckAt: formatRedeemerSheetTimestamp(row.lastSessionCheckAt),
+    statusUpdatedAt: formatRedeemerSheetTimestamp(row.statusUpdatedAt || ''),
     status: normalizeRedeemerSheetText(row.accountStatus),
     statusDetails: normalizeRedeemerSheetText(row.accountStatusDetails),
   };
@@ -2626,7 +2733,7 @@ function buildRedeemerSheetGamesValue(games) {
 }
 
 function buildRedeemerSheetRowValues(record) {
-  return [[
+  const values = [
     normalizeRedeemerSheetText(record.accountId),
     normalizeRedeemerSheetText(record.username),
     normalizeRedeemerSheetText(record.discordId),
@@ -2637,9 +2744,16 @@ function buildRedeemerSheetRowValues(record) {
     formatSheetDate(record.lastSessionSaveAt),
     formatSheetDate(record.lastRedeemAttemptAt),
     formatSheetDate(record.lastSessionCheckAt),
+    formatSheetDate(record.statusUpdatedAt),
     normalizeRedeemerSheetText(record.status),
     normalizeRedeemerSheetText(record.statusDetails),
-  ]];
+  ];
+
+  if (values.length !== REDEEMER_ACCOUNT_SHEET_COLUMN_COUNT) {
+    throw new Error(`Redeemer sheet row width mismatch: expected ${REDEEMER_ACCOUNT_SHEET_COLUMN_COUNT}, got ${values.length} for account ${record.accountId || '(unknown)'}`);
+  }
+
+  return [values];
 }
 
 function mergeRedeemerAccountWithSheetRow(account, existingRow = null) {
@@ -2656,6 +2770,7 @@ function mergeRedeemerAccountWithSheetRow(account, existingRow = null) {
     lastSessionSaveAt: pickLatestRedeemerSheetTimestamp(existingRow?.lastSessionSaveAt, account.lastSessionSaveAt || account.lastLoginAt || account.updatedAt),
     lastRedeemAttemptAt: pickLatestRedeemerSheetTimestamp(existingRow?.lastRedeemAttemptAt, account.lastRedeemAttemptAt),
     lastSessionCheckAt: pickLatestRedeemerSheetTimestamp(existingRow?.lastSessionCheckAt, account.lastSessionCheckAt),
+    statusUpdatedAt: pickLatestRedeemerSheetTimestamp(existingRow?.statusUpdatedAt, account.statusUpdatedAt),
     status: normalizeRedeemerSheetText(account.accountStatus),
     statusDetails: normalizeRedeemerSheetText(account.accountStatusDetails),
   };
@@ -2702,6 +2817,9 @@ function applyRedeemerSheetPatch(existingRow, patch) {
   if (Object.prototype.hasOwnProperty.call(patch, 'lastSessionCheckAt')) {
     nextRecord.lastSessionCheckAt = pickLatestRedeemerSheetTimestamp(currentRecord.lastSessionCheckAt, patch.lastSessionCheckAt);
   }
+  if (Object.prototype.hasOwnProperty.call(patch, 'statusUpdatedAt')) {
+    nextRecord.statusUpdatedAt = pickLatestRedeemerSheetTimestamp(currentRecord.statusUpdatedAt, patch.statusUpdatedAt);
+  }
   if (Object.prototype.hasOwnProperty.call(patch, 'accountStatus')) {
     nextRecord.status = normalizeRedeemerSheetText(patch.accountStatus);
   }
@@ -2717,16 +2835,7 @@ function isEncryptedSessionCell(value) {
 }
 
 function formatRedeemerSessionCell(value) {
-  const normalized = String(value || '').trim();
-  if (!normalized) {
-    return '';
-  }
-
-  if (normalized.length <= 45_000) {
-    return normalized;
-  }
-
-  return `[stored locally; encrypted blob omitted from sheet; ${normalized.length} chars]`;
+  return String(value || '').trim();
 }
 
 async function syncRedeemerAccountsSheet(accounts) {
@@ -2768,7 +2877,7 @@ async function syncRedeemerAccountsSheet(accounts) {
     await runGoogleRequest(
       () => sheets.spreadsheets.values.clear({
         spreadsheetId,
-        range: `${SHEET_NAMES.RedeemerAccounts}!A2:L`,
+        range: `${SHEET_NAMES.RedeemerAccounts}!A2:${REDEEMER_ACCOUNT_SHEET_LAST_COLUMN}`,
       }),
       { label: 'Clear redeemer account rows' },
     );
@@ -2779,7 +2888,7 @@ async function syncRedeemerAccountsSheet(accounts) {
   await runGoogleRequest(
     () => sheets.spreadsheets.values.update({
       spreadsheetId,
-      range: `${SHEET_NAMES.RedeemerAccounts}!A1:L1`,
+      range: `${SHEET_NAMES.RedeemerAccounts}!A1:${REDEEMER_ACCOUNT_SHEET_LAST_COLUMN}1`,
       valueInputOption: 'RAW',
       requestBody: {
         values: SHEET_HEADERS.redeemerAccounts,
@@ -2791,7 +2900,7 @@ async function syncRedeemerAccountsSheet(accounts) {
   await runGoogleRequest(
     () => sheets.spreadsheets.values.update({
       spreadsheetId,
-      range: `${SHEET_NAMES.RedeemerAccounts}!A2:L${rows.length + 1}`,
+      range: `${SHEET_NAMES.RedeemerAccounts}!A2:${REDEEMER_ACCOUNT_SHEET_LAST_COLUMN}${rows.length + 1}`,
       valueInputOption: 'RAW',
       requestBody: {
         values: rows,
@@ -2804,19 +2913,11 @@ async function syncRedeemerAccountsSheet(accounts) {
     await runGoogleRequest(
       () => sheets.spreadsheets.values.clear({
         spreadsheetId,
-        range: `${SHEET_NAMES.RedeemerAccounts}!A${rows.length + 2}:L${existingRows.length + 1}`,
+        range: `${SHEET_NAMES.RedeemerAccounts}!A${rows.length + 2}:${REDEEMER_ACCOUNT_SHEET_LAST_COLUMN}${existingRows.length + 1}`,
       }),
       { label: 'Trim stale redeemer account rows' },
     );
   }
-
-  await runGoogleRequest(
-      () => sheets.spreadsheets.values.clear({
-        spreadsheetId,
-        range: `${SHEET_NAMES.RedeemerAccounts}!M:N`,
-      }),
-      { label: 'Clear deprecated redeemer accounts columns M:N' },
-  ).catch(() => {});
 
   setRedeemerAccountRowsCache(rows.map((row, index) => ({
     rowNumber: index + 2,
@@ -2832,9 +2933,11 @@ async function syncRedeemerAccountsSheet(accounts) {
     lastLoginAt: row[7] || '',
     lastRedeemAttemptAt: row[8] || '',
     lastSessionCheckAt: row[9] || '',
-    accountStatus: row[10] || '',
-    accountStatusDetails: row[11] || '',
+    statusUpdatedAt: row[10] || '',
+    accountStatus: row[11] || '',
+    accountStatusDetails: row[12] || '',
   })));
+  await compactRedeemerAccountsSheetRows(sheets, spreadsheetId).catch(() => {});
   await ensureRedeemerAccountsSheetPresentationSafely(sheets, spreadsheetId);
 
   return rows;
@@ -2867,7 +2970,7 @@ async function patchRedeemerAccountsSheet(accountPatches) {
 
     const nextRecord = applyRedeemerSheetPatch(existingRow, patch);
     batchUpdates.push({
-      range: `${SHEET_NAMES.RedeemerAccounts}!A${existingRow.rowNumber}:L${existingRow.rowNumber}`,
+      range: `${SHEET_NAMES.RedeemerAccounts}!A${existingRow.rowNumber}:${REDEEMER_ACCOUNT_SHEET_LAST_COLUMN}${existingRow.rowNumber}`,
       values: buildRedeemerSheetRowValues(nextRecord),
     });
   }
@@ -2908,11 +3011,13 @@ async function patchRedeemerAccountsSheet(accountPatches) {
       lastLoginAt: formatSheetDate(nextRecord.lastSessionSaveAt),
       lastRedeemAttemptAt: formatSheetDate(nextRecord.lastRedeemAttemptAt),
       lastSessionCheckAt: formatSheetDate(nextRecord.lastSessionCheckAt),
+      statusUpdatedAt: formatSheetDate(nextRecord.statusUpdatedAt),
       accountStatus: nextRecord.status,
       accountStatusDetails: nextRecord.statusDetails,
     };
   });
   setRedeemerAccountRowsCache(patchedRows);
+  await compactRedeemerAccountsSheetRows(sheets, spreadsheetId).catch(() => {});
   await ensureRedeemerAccountsSheetPresentationSafely(sheets, spreadsheetId);
 
   return batchUpdates.length;
@@ -2926,6 +3031,7 @@ async function normalizeRedeemerAccountSheetDates() {
     { columnIndex: 7, field: 'updatedAt' },
     { columnIndex: 8, field: 'lastRedeemAttemptAt' },
     { columnIndex: 9, field: 'lastSessionCheckAt' },
+    { columnIndex: 10, field: 'statusUpdatedAt' },
   ];
   const batchUpdates = [];
   let migratedRows = 0;
@@ -2976,6 +3082,7 @@ async function normalizeRedeemerAccountSheetDates() {
     setRedeemerAccountRowsCache(existingRows);
   }
 
+  await compactRedeemerAccountsSheetRows(sheets, spreadsheetId).catch(() => {});
   await ensureRedeemerAccountsSheetPresentationSafely(sheets, spreadsheetId);
 
   return {
