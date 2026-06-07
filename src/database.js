@@ -51,6 +51,8 @@ const SHEET_HEADERS = {
 
 const REDEEMER_ACCOUNT_SHEET_COLUMN_COUNT = SHEET_HEADERS.redeemerAccounts[0].length;
 const REDEEMER_ACCOUNT_SHEET_LAST_COLUMN = columnNumberToLetters(REDEEMER_ACCOUNT_SHEET_COLUMN_COUNT);
+const REDEEMER_ACCOUNT_SHEET_REPAIR_READ_LAST_COLUMN = 'Z';
+const REDEEMER_ACCOUNT_SHEET_EXTRA_CLEAR_START_COLUMN = 'N';
 
 let sheetsClientPromise;
 let driveClientPromise;
@@ -810,6 +812,7 @@ async function ensureSheetsReady() {
         await ensureSheetExists(sheets, spreadsheetId, sheetTitle);
       }
 
+      await repairRedeemerAccountsSheetSchema(sheets, spreadsheetId);
       await ensureSubscriberSheetPresentationSafely(sheets, spreadsheetId);
       await ensureRedeemerAccountsSheetPresentationSafely(sheets, spreadsheetId);
 
@@ -2838,6 +2841,363 @@ function formatRedeemerSessionCell(value) {
   return String(value || '').trim();
 }
 
+function isLikelyRedeemerStatus(value) {
+  const normalized = String(value || '').trim().toLowerCase();
+  return new Set([
+    'working',
+    'reconnect_required',
+    'not_authenticated',
+    'session_invalid',
+    'api_error',
+    'unknown_error',
+    'network_timeout',
+    'no_role',
+    'invalid',
+    'expired',
+    'verify_failed',
+    'redeem_failed',
+    'unusable',
+    'max_usage_reached',
+    'missing_cookies',
+    'character_required',
+  ]).has(normalized);
+}
+
+function isLikelyRedeemerTimestamp(value) {
+  return Number.isFinite(parseSheetDateMs(String(value || '').trim()));
+}
+
+function pickRedeemerStatusBaselineDate(row) {
+  const candidates = [
+    row[10],
+    row[9],
+    row[8],
+    row[7],
+    row[6],
+  ];
+
+  for (const candidate of candidates) {
+    const normalized = formatSheetDate(candidate);
+    if (normalized) {
+      return normalized;
+    }
+  }
+
+  return '';
+}
+
+function normalizeRedeemerSheetCell(value) {
+  return String(value || '').trim();
+}
+
+function isReconnectLikeRedeemerStatus(value) {
+  const normalized = String(value || '').trim().toLowerCase();
+  return normalized === 'reconnect_required'
+    || normalized === 'not_authenticated'
+    || normalized === 'session_invalid';
+}
+
+function looksLikeStaleRedeemerErrorDetails(value) {
+  const normalized = String(value || '').trim().toLowerCase();
+  if (!normalized) {
+    return false;
+  }
+
+  return normalized.includes('retcode=-100')
+    || normalized.includes('login status is invalid')
+    || normalized.includes('превышено время ожидания')
+    || normalized.includes('stage=verifycookietoken')
+    || normalized.includes('not_authenticated');
+}
+
+function normalizeRedeemerStatusAndDetails(record) {
+  const normalizedStatus = normalizeRedeemerSheetCell(record.status).toLowerCase();
+  const normalizedDetails = normalizeRedeemerSheetCell(record.statusDetails);
+  const normalizedDetailsStatus = normalizedDetails.toLowerCase();
+
+  const stats = {
+    clearedWorkingStatusDetails: false,
+    clearedDuplicatedStatusDetails: false,
+    restoredStatusFromDetails: false,
+    preservedReconnectDetails: false,
+  };
+
+  if (!normalizedStatus && isLikelyRedeemerStatus(normalizedDetails)) {
+    record.status = normalizedDetailsStatus;
+    record.statusDetails = '';
+    stats.restoredStatusFromDetails = true;
+    return stats;
+  }
+
+  if (!normalizedStatus) {
+    return stats;
+  }
+
+  if (normalizedDetails && isLikelyRedeemerStatus(normalizedDetails) && normalizedDetailsStatus === normalizedStatus) {
+    record.statusDetails = '';
+    stats.clearedDuplicatedStatusDetails = true;
+    return stats;
+  }
+
+  if (normalizedStatus === 'working') {
+    if (normalizedDetails && (isLikelyRedeemerStatus(normalizedDetails) || looksLikeStaleRedeemerErrorDetails(normalizedDetails))) {
+      record.statusDetails = '';
+      if (isLikelyRedeemerStatus(normalizedDetails)) {
+        stats.clearedDuplicatedStatusDetails = true;
+      } else {
+        stats.clearedWorkingStatusDetails = true;
+      }
+    }
+    return stats;
+  }
+
+  if (isReconnectLikeRedeemerStatus(normalizedStatus) && normalizedDetails) {
+    stats.preservedReconnectDetails = true;
+  }
+
+  return stats;
+}
+
+function buildNormalizedRedeemerSheetRowFromRaw(rawRow, rowNumber) {
+  const row = Array.isArray(rawRow) ? rawRow : [];
+  const normalizedBase = {
+    rowNumber,
+    accountId: normalizeRedeemerSheetCell(row[0]),
+    username: normalizeRedeemerSheetCell(row[1]),
+    discordId: normalizeRedeemerSheetCell(row[2]),
+    games: normalizeRedeemerSheetCell(row[3]),
+    server: normalizeRedeemerSheetCell(row[4]),
+    sessionStateEnc: normalizeRedeemerSheetCell(row[5]),
+    connectedAt: formatSheetDate(row[6]),
+    lastSessionSaveAt: formatSheetDate(row[7]),
+    lastRedeemAttemptAt: formatSheetDate(row[8]),
+    lastSessionCheckAt: formatSheetDate(row[9]),
+    statusUpdatedAt: '',
+    status: '',
+    statusDetails: '',
+  };
+
+  const colK = normalizeRedeemerSheetCell(row[10]);
+  const colL = normalizeRedeemerSheetCell(row[11]);
+  const colM = normalizeRedeemerSheetCell(row[12]);
+  const colN = normalizeRedeemerSheetCell(row[13]);
+
+  let shape = 'unknown';
+  if (!colK && isLikelyRedeemerTimestamp(colL) && isLikelyRedeemerStatus(colM)) {
+    shape = 'k_empty_l_timestamp_m_status';
+    normalizedBase.statusUpdatedAt = formatSheetDate(colL);
+    normalizedBase.status = colM;
+    normalizedBase.statusDetails = colN || '';
+  } else if (!colK && isLikelyRedeemerStatus(colL)) {
+    shape = 'k_empty_l_status_m_details';
+    normalizedBase.statusUpdatedAt = pickRedeemerStatusBaselineDate(row);
+    normalizedBase.status = colL;
+    normalizedBase.statusDetails = colM || '';
+  } else if (isLikelyRedeemerTimestamp(colK) && isLikelyRedeemerStatus(colL)) {
+    shape = 'correct';
+    normalizedBase.statusUpdatedAt = formatSheetDate(colK);
+    normalizedBase.status = colL;
+    normalizedBase.statusDetails = colM || '';
+  } else if (isLikelyRedeemerStatus(colK)) {
+    shape = 'legacy_status_in_k';
+    normalizedBase.statusUpdatedAt = pickRedeemerStatusBaselineDate(row);
+    normalizedBase.status = colK;
+    normalizedBase.statusDetails = colL || '';
+  } else {
+    normalizedBase.statusUpdatedAt = formatSheetDate(colK);
+    normalizedBase.status = isLikelyRedeemerStatus(colL)
+      ? colL
+      : (isLikelyRedeemerStatus(colM) ? colM : '');
+    normalizedBase.statusDetails = normalizedBase.status === colL
+      ? (colM || colN || '')
+      : (normalizedBase.status === colM ? (colN || '') : (colM || colL || colN || ''));
+  }
+
+  const normalizationStats = normalizeRedeemerStatusAndDetails(normalizedBase);
+
+  return {
+    shape,
+    record: normalizedBase,
+    normalizationStats,
+  };
+}
+
+async function repairRedeemerAccountsSheetSchema(sheets, spreadsheetId) {
+  const headerRange = `${SHEET_NAMES.RedeemerAccounts}!A1:${REDEEMER_ACCOUNT_SHEET_LAST_COLUMN}1`;
+  const rawRange = `${SHEET_NAMES.RedeemerAccounts}!A2:${REDEEMER_ACCOUNT_SHEET_REPAIR_READ_LAST_COLUMN}`;
+  const [headerResponse, rawResponse] = await Promise.all([
+    runGoogleRequest(
+      () => sheets.spreadsheets.values.get({
+        spreadsheetId,
+        range: headerRange,
+      }),
+      { label: 'Read redeemer account repair headers' },
+    ).catch(() => ({ data: {} })),
+    runGoogleRequest(
+      () => sheets.spreadsheets.values.get({
+        spreadsheetId,
+        range: rawRange,
+      }),
+      { label: 'Read redeemer account raw rows for repair' },
+    ).catch(() => ({ data: {} })),
+  ]);
+
+  const expectedHeaders = SHEET_HEADERS.redeemerAccounts;
+  const currentHeader = headerResponse.data.values ?? [];
+  const rawRows = rawResponse.data.values ?? [];
+  const normalizedRows = [];
+  const currentNormalizedRows = [];
+  let shiftedTimestampStatusRows = 0;
+  let statusWithoutTimestampRows = 0;
+  let correctRows = 0;
+  let legacyStatusInKRows = 0;
+  let rowsWithExtraData = 0;
+  let clearedWorkingStatusDetailsRows = 0;
+  let clearedDuplicatedStatusDetailsRows = 0;
+  let restoredStatusFromDetailsRows = 0;
+  let preservedReconnectDetailsRows = 0;
+
+  for (let index = 0; index < rawRows.length; index += 1) {
+    const rawRow = rawRows[index];
+    const hasVisibleData = (Array.isArray(rawRow) ? rawRow : []).some((cell) => String(cell || '').trim());
+    if (!hasVisibleData) {
+      continue;
+    }
+
+    if ((Array.isArray(rawRow) ? rawRow : []).slice(REDEEMER_ACCOUNT_SHEET_COLUMN_COUNT).some((cell) => String(cell || '').trim())) {
+      rowsWithExtraData += 1;
+    }
+
+    const { shape, record, normalizationStats } = buildNormalizedRedeemerSheetRowFromRaw(rawRow, index + 2);
+    if (!record.accountId && !record.discordId && !record.username) {
+      continue;
+    }
+
+    if (shape === 'k_empty_l_timestamp_m_status') {
+      shiftedTimestampStatusRows += 1;
+    } else if (shape === 'k_empty_l_status_m_details') {
+      statusWithoutTimestampRows += 1;
+    } else if (shape === 'correct') {
+      correctRows += 1;
+    } else if (shape === 'legacy_status_in_k') {
+      legacyStatusInKRows += 1;
+    }
+
+    if (normalizationStats.clearedWorkingStatusDetails) {
+      clearedWorkingStatusDetailsRows += 1;
+    }
+    if (normalizationStats.clearedDuplicatedStatusDetails) {
+      clearedDuplicatedStatusDetailsRows += 1;
+    }
+    if (normalizationStats.restoredStatusFromDetails) {
+      restoredStatusFromDetailsRows += 1;
+    }
+    if (normalizationStats.preservedReconnectDetails) {
+      preservedReconnectDetailsRows += 1;
+    }
+
+    const normalizedRowValues = buildRedeemerSheetRowValues(record)[0];
+    normalizedRows.push(normalizedRowValues);
+    currentNormalizedRows.push(normalizedRowValues);
+  }
+
+  const expectedData = [expectedHeaders[0], ...normalizedRows];
+  const currentData = [
+    ...(currentHeader[0] ? [currentHeader[0]] : []),
+    ...currentNormalizedRows,
+  ];
+  const headerMismatch = JSON.stringify(currentHeader) !== JSON.stringify(expectedHeaders);
+  const dataMismatch = JSON.stringify(currentData) !== JSON.stringify(expectedData);
+  const shouldRewrite = headerMismatch
+    || dataMismatch
+    || shiftedTimestampStatusRows > 0
+    || statusWithoutTimestampRows > 0
+    || legacyStatusInKRows > 0
+    || clearedWorkingStatusDetailsRows > 0
+    || clearedDuplicatedStatusDetailsRows > 0
+    || restoredStatusFromDetailsRows > 0
+    || rowsWithExtraData > 0;
+
+  if (!shouldRewrite) {
+    return {
+      rawRowsRead: rawRows.length,
+      rewrittenRows: 0,
+      shiftedTimestampStatusRows,
+      statusWithoutTimestampRows,
+      clearedWorkingStatusDetailsRows,
+      clearedDuplicatedStatusDetailsRows,
+      restoredStatusFromDetailsRows,
+      preservedReconnectDetailsRows,
+      clearedExtraColumns: false,
+    };
+  }
+
+  await runGoogleRequest(
+    () => sheets.spreadsheets.values.update({
+      spreadsheetId,
+      range: `${SHEET_NAMES.RedeemerAccounts}!A1:${REDEEMER_ACCOUNT_SHEET_LAST_COLUMN}${normalizedRows.length + 1}`,
+      valueInputOption: 'RAW',
+      requestBody: {
+        values: expectedData,
+      },
+    }),
+    { label: `Repair ${normalizedRows.length} redeemer account row(s)` },
+  );
+
+  if (rawRows.length > normalizedRows.length) {
+    await runGoogleRequest(
+      () => sheets.spreadsheets.values.clear({
+        spreadsheetId,
+        range: `${SHEET_NAMES.RedeemerAccounts}!A${normalizedRows.length + 2}:${REDEEMER_ACCOUNT_SHEET_LAST_COLUMN}${rawRows.length + 1}`,
+      }),
+      { label: 'Clear stale redeemer account rows after repair' },
+    ).catch(() => {});
+  }
+
+  await runGoogleRequest(
+    () => sheets.spreadsheets.values.clear({
+      spreadsheetId,
+      range: `${SHEET_NAMES.RedeemerAccounts}!${REDEEMER_ACCOUNT_SHEET_EXTRA_CLEAR_START_COLUMN}:Z`,
+    }),
+    { label: 'Clear extra redeemer account columns N:Z after repair' },
+  ).catch(() => {});
+
+  setRedeemerAccountRowsCache(normalizedRows.map((row, index) => ({
+    rowNumber: index + 2,
+    accountId: row[0] || '',
+    discordUsername: row[1] || '',
+    discordId: row[2] || '',
+    hoyoverseAccountName: '',
+    games: row[3] || '',
+    server: row[4] || '',
+    sessionStateEnc: row[5] || '',
+    addedAt: row[6] || '',
+    updatedAt: row[7] || '',
+    lastLoginAt: row[7] || '',
+    lastRedeemAttemptAt: row[8] || '',
+    lastSessionCheckAt: row[9] || '',
+    statusUpdatedAt: row[10] || '',
+    accountStatus: row[11] || '',
+    accountStatusDetails: row[12] || '',
+  })));
+
+  logToFile(
+    `Redeemer accounts sheet headers repaired to A:M schema. rawRows=${rawRows.length} rewrittenRows=${normalizedRows.length} shiftedRows=${shiftedTimestampStatusRows} statusOnlyRows=${statusWithoutTimestampRows} legacyStatusInK=${legacyStatusInKRows} clearedWorkingDetails=${clearedWorkingStatusDetailsRows} clearedDuplicatedDetails=${clearedDuplicatedStatusDetailsRows} restoredStatusFromDetails=${restoredStatusFromDetailsRows} preservedReconnectDetails=${preservedReconnectDetailsRows} extraRightDataRows=${rowsWithExtraData}`,
+  ).catch(() => {});
+
+  return {
+    rawRowsRead: rawRows.length,
+    rewrittenRows: normalizedRows.length,
+    shiftedTimestampStatusRows,
+    statusWithoutTimestampRows,
+    clearedWorkingStatusDetailsRows,
+    clearedDuplicatedStatusDetailsRows,
+    restoredStatusFromDetailsRows,
+    preservedReconnectDetailsRows,
+    clearedExtraColumns: true,
+  };
+}
+
 async function syncRedeemerAccountsSheet(accounts) {
   const { sheets, spreadsheetId } = await ensureSheetsReady();
   const existingRows = await getRedeemerAccountRowsCached().catch(() => []);
@@ -3126,6 +3486,10 @@ export const ListRedeemerAccounts = () => getRedeemerAccountRows();
 export const ReplaceRedeemerAccountsSheet = (accounts) => syncRedeemerAccountsSheet(accounts);
 export const PatchRedeemerAccountsSheet = (accountPatches) => patchRedeemerAccountsSheet(accountPatches);
 export const NormalizeRedeemerAccountSheetDates = () => normalizeRedeemerAccountSheetDates();
+export const RepairRedeemerAccountsSheetSchema = async () => {
+  const { sheets, spreadsheetId } = await ensureSheetsReady();
+  return repairRedeemerAccountsSheetSchema(sheets, spreadsheetId);
+};
 export const ReadLegacyRedeemerAccountSessions = () => readLegacyRedeemerAccountSessions();
 export const CleanSuspiciousCodeDescriptions = () => cleanSuspiciousCodeDescriptions();
 export const CleanupMalformedPromoCodeRows = () => cleanupAllMalformedPromoCodeRows();
