@@ -129,7 +129,7 @@ export async function handleSubscribeInteraction({ interaction, logToFile }) {
 
   if (false && !hasExplicitOptions && !currentRow) {
     await interaction.editReply({
-      content: 'пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ. пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅ /subscribe.',
+      content: '\u041f\u043e\u0434\u043f\u0438\u0441\u043a\u0430 \u0435\u0449\u0451 \u043d\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0435\u043d\u0430. \u0418\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0439 `/subscribe`, \u0447\u0442\u043e\u0431\u044b \u0432\u043a\u043b\u044e\u0447\u0438\u0442\u044c \u043d\u0443\u0436\u043d\u044b\u0435 \u0443\u0432\u0435\u0434\u043e\u043c\u043b\u0435\u043d\u0438\u044f \u0438 \u0444\u0443\u043d\u043a\u0446\u0438\u0438.',
     });
     return;
   }
@@ -174,7 +174,7 @@ export async function handleSubscribeInteraction({ interaction, logToFile }) {
     if (!hasLinkedRedeemerAccount) {
       connectHint = [
         '',
-        `<@${interaction.user.id}>, пїЅпїЅпїЅ Auto_Check_In / Auto_Code_Redemption пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ HoYoverse пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ \`/redeem-connect\`.`,
+        `<@${interaction.user.id}>, \u0434\u043b\u044f Auto_Check_In \u0438 Auto_Code_Redemption \u043d\u0443\u0436\u043d\u043e \u0441\u043d\u0430\u0447\u0430\u043b\u0430 \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0438\u0442\u044c HoYoverse-\u0430\u043a\u043a\u0430\u0443\u043d\u0442 \u0447\u0435\u0440\u0435\u0437 \`/redeem-connect\`.`,
       ].join('\n');
     } else if (nextAutoCodeRedemption) {
       const subscriberAccounts = linkedAccounts.filter((account) => (
@@ -194,18 +194,18 @@ export async function handleSubscribeInteraction({ interaction, logToFile }) {
 
         const summaryLines = backfillSummaries.map((summary) => {
           if (summary.skipped && summary.reason === 'no_linked_accounts') {
-            return `${summary.label}: нет привязанного аккаунта для этой игры.`;
+            return `${summary.label}: \u043d\u0435\u0442 \u043f\u0440\u0438\u0432\u044f\u0437\u0430\u043d\u043d\u043e\u0433\u043e \u0430\u043a\u043a\u0430\u0443\u043d\u0442\u0430 \u0434\u043b\u044f \u044d\u0442\u043e\u0439 \u0438\u0433\u0440\u044b.`;
           }
 
           if (summary.skipped && summary.reason === 'no_active_codes') {
-            return `${summary.label}: сейчас нет активных кодов.`;
+            return `${summary.label}: \u0441\u0435\u0439\u0447\u0430\u0441 \u043d\u0435\u0442 \u0430\u043a\u0442\u0438\u0432\u043d\u044b\u0445 \u043a\u043e\u0434\u043e\u0432.`;
           }
 
-          return `${summary.label}: попыток ${summary.attempted}, success ${summary.success}, already_redeemed ${summary.alreadyRedeemed}, failed ${summary.failed}.`;
+          return `${summary.label}: \u043f\u043e\u043f\u044b\u0442\u043e\u043a ${summary.attempted}, success ${summary.success}, already_redeemed ${summary.alreadyRedeemed}, failed ${summary.failed}.`;
         });
 
         if (summaryLines.length > 0) {
-          activeCodeBackfillHint = ['','Применение текущих активных кодов:', ...summaryLines].join('\n');
+          activeCodeBackfillHint = ['', '\u041f\u0440\u0438\u043c\u0435\u043d\u0435\u043d\u0438\u0435 \u0442\u0435\u043a\u0443\u0449\u0438\u0445 \u0430\u043a\u0442\u0438\u0432\u043d\u044b\u0445 \u043a\u043e\u0434\u043e\u0432:', ...summaryLines].join('\n');
         }
       }
     }
@@ -213,7 +213,7 @@ export async function handleSubscribeInteraction({ interaction, logToFile }) {
 
   await interaction.editReply({
     content: [
-      'пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ.',
+      '\u0412\u0430\u0448\u0438 \u0442\u0435\u043a\u0443\u0449\u0438\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438:',
       `Code_Notifications_GI: ${nextCodeNotificationsGI}`,
       `Code_Notifications_HSR: ${nextCodeNotificationsHSR}`,
       `Code_Notifications_ZZZ: ${nextCodeNotificationsZZZ}`,

@@ -33,8 +33,11 @@ function isReconnectRequiredStatus(status) {
   const normalized = normalizeText(status).toLowerCase();
   return normalized === 'not_authenticated'
     || normalized === 'reconnect_required'
-    || normalized === 'verify_failed'
-    || normalized === 'redeem_failed';
+    || normalized === 'session_invalid';
+}
+
+function getNormalizedStatus(status) {
+  return normalizeText(status).toLowerCase();
 }
 
 async function isSessionErrorDmEnabled(ownerUserId) {
@@ -120,6 +123,7 @@ export async function markRedeemerAccountIssue({
     retcode,
     message,
   });
+  const previousStatusCode = getNormalizedStatus(account.accountStatus);
   const previousStatus = `${normalizeText(account.accountStatus)}|${normalizeText(account.accountStatusDetails)}`;
   const nextStatus = `${normalizeText(statusPayload.status)}|${normalizeText(statusPayload.details)}`;
   const changed = previousStatus !== nextStatus;
@@ -132,6 +136,9 @@ export async function markRedeemerAccountIssue({
     return false;
   }
 
+  const shouldNotifyReconnect = !isReconnectRequiredStatus(previousStatusCode)
+    && isReconnectRequiredStatus(statusPayload.status);
+
   const ownerUserId = String(account.ownerUserId || '').trim();
   const ownerLines = [
     `Auto-redeem needs reconnect for ${getGameLabel(gameKey)}.`,
@@ -142,7 +149,7 @@ export async function markRedeemerAccountIssue({
     'Please run `/redeem-connect` again to refresh your HoYoverse session.',
   ];
 
-  if (notifyOwner && ownerUserId && await isSessionErrorDmEnabled(ownerUserId)) {
+  if (shouldNotifyReconnect && notifyOwner && ownerUserId && await isSessionErrorDmEnabled(ownerUserId)) {
     sendDirectMessage(ownerUserId, ownerLines.join('\n')).catch((error) => {
       logToFile(`Failed to DM redeemer owner ${ownerUserId} for account ${account.id}: ${error.message}`, 'ERROR');
     });
@@ -158,7 +165,7 @@ export async function markRedeemerAccountIssue({
     `Error: ${normalizeText(message) || 'unknown error'}`,
   ];
 
-  if (notifyAdmin) {
+  if (shouldNotifyReconnect && notifyAdmin) {
     sendErrorReport(adminLines.join('\n'), {
       title: 'Auto-redeem reconnect required',
       fileName: 'auto-redeem-reconnect.txt',

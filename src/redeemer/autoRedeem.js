@@ -67,12 +67,14 @@ function filterAccountsByAutoCodeRedemption(accounts, subscriberPreferences, log
   const enabledAccounts = [];
 
   for (const account of accounts) {
-    if (isAutoCodeRedemptionEnabled(account, subscriberPreferences)) {
-      enabledAccounts.push(account);
+    if (accountRequiresReconnect(account)) {
+      logToFile(`Skipped auto-redeem: account requires reconnect. game=${gameLabel} account=${account.id}`);
       continue;
     }
 
-    logToFile(`Auto-redeem skipped for ${gameLabel}: account ${account.id} is linked to Discord user ${account.ownerUserId} with Auto_Code_Redemption disabled.`);
+    if (isAutoCodeRedemptionEnabled(account, subscriberPreferences)) {
+      enabledAccounts.push(account);
+    }
   }
 
   return enabledAccounts;
@@ -89,6 +91,13 @@ function formatCheckedAt(date = new Date()) {
 
 function normalizeStatus(classification) {
   return String(classification || '').trim().toLowerCase();
+}
+
+function accountRequiresReconnect(account) {
+  const status = normalizeStatus(account?.accountStatus);
+  return status === 'reconnect_required'
+    || status === 'not_authenticated'
+    || status === 'session_invalid';
 }
 
 function isDeterministicValidationStatus(classification) {
@@ -135,7 +144,8 @@ function isLiveCodeClassification(classification) {
 }
 
 function shouldRetryWithAnotherValidationAccount(classification) {
-  return normalizeStatus(classification) === 'not_authenticated';
+  const normalized = normalizeStatus(classification);
+  return normalized === 'not_authenticated' || normalized === 'reconnect_required';
 }
 
 function getRetryDelayMsForClassification(classification) {
@@ -183,6 +193,21 @@ async function executeAutoRedeemAttempt({
   logPrefix,
   logToFile = () => {},
 }) {
+  if (accountRequiresReconnect(account)) {
+    logToFile(`Skipped auto-redeem: account requires reconnect. code=${code} account=${account.id}`);
+    return {
+      skipped: true,
+      result: {
+        classification: 'reconnect_required',
+        retcode: null,
+        sessionVerified: false,
+        result: {
+          text: account.accountStatusDetails || 'Account requires reconnect.',
+        },
+      },
+    };
+  }
+
   const normalizedCode = normalizeCodeValue(code);
   const dedupeCheck = await checkAutoRedeemAttempt(gameKey, normalizedCode, account.id);
   if (dedupeCheck.skip) {
@@ -278,7 +303,7 @@ async function syncRedeemerAccountHealth(account, gameKey, result, logToFile = (
     return;
   }
 
-  if (normalizeStatus(result.classification) !== 'not_authenticated' || result.retcode !== -100) {
+  if (normalizeStatus(result.classification) !== 'not_authenticated') {
     if (result.sessionVerified) {
       const changed = await markRedeemerAccountWorking(account.id, {
         currentStatus: account.accountStatus || '',
@@ -295,7 +320,7 @@ async function syncRedeemerAccountHealth(account, gameKey, result, logToFile = (
     account,
     gameKey,
     kind: 'not_authenticated',
-    stage: result.failureStage || 'verifyCookieToken',
+    stage: result.failureStage || 'redeem',
     retcode: result.retcode,
     message: result.result?.text || '',
     logToFile,
