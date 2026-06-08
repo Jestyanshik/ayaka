@@ -60,6 +60,14 @@ let spreadsheetIdPromise;
 let sheetsReadyPromise;
 let sheetsStateWriteQueue = Promise.resolve();
 let redeemerAccountRowsCache = null;
+let googleRequestQueue = Promise.resolve();
+let googleRequestNextAllowedAt = 0;
+let googleQuotaCooldownUntil = 0;
+let lastQuotaWarningAt = 0;
+let spreadsheetMetadataCache = null;
+const sheetPresentationEnsuredAt = new Map();
+const promoSheetSortLastRunAt = new Map();
+const promoSheetSortDebounceState = new Map();
 const GOOGLE_RETRYABLE_STATUS_CODES = new Set([429, 500, 502, 503, 504]);
 const GOOGLE_RETRYABLE_ERROR_CODES = new Set([
   'ECONNRESET',
@@ -69,6 +77,13 @@ const GOOGLE_RETRYABLE_ERROR_CODES = new Set([
   'ENOTFOUND',
 ]);
 const GOOGLE_REQUEST_TIMEOUT_MS = 20_000;
+const GOOGLE_REQUEST_BASE_SPACING_MS = 450;
+const GOOGLE_REQUEST_SPACING_JITTER_MS = 250;
+const GOOGLE_QUOTA_COOLDOWN_MS = 45_000;
+const GOOGLE_QUOTA_LOG_INTERVAL_MS = 30_000;
+const SPREADSHEET_METADATA_TTL_MS = 10 * 60_000;
+const SHEET_PRESENTATION_TTL_MS = 15 * 60_000;
+const PROMO_SHEET_SORT_DEBOUNCE_MS = 45_000;
 const PROMO_CODE_PATTERN = /^[A-Z0-9]{5,20}$/u;
 const BLOCKED_CODE_SUBSTRINGS = [
   'FUCK',
@@ -550,10 +565,22 @@ function shouldRetryGoogleRequest(error) {
     || message.includes('timed out');
 }
 
-async function runGoogleRequest(request, { retries = 4, label = 'Google API request' } = {}) {
-  let attempt = 0;
+function isQuotaGoogleRequestError(error) {
+  const status = error?.code ?? error?.status ?? error?.response?.status;
+  const message = String(error?.message || '').toLowerCase();
+  return status === 429
+    || message.includes('quota exceeded')
+    || message.includes('rate limit');
+}
 
-  while (true) {
+async function runQueuedGoogleRequest(request, label) {
+  const run = async () => {
+    const waitUntil = Math.max(googleRequestNextAllowedAt, googleQuotaCooldownUntil);
+    const delayMs = waitUntil - Date.now();
+    if (delayMs > 0) {
+      await sleep(delayMs);
+    }
+
     try {
       return await Promise.race([
         request(),
@@ -565,6 +592,24 @@ async function runGoogleRequest(request, { retries = 4, label = 'Google API requ
           }, GOOGLE_REQUEST_TIMEOUT_MS);
         }),
       ]);
+    } finally {
+      googleRequestNextAllowedAt = Date.now()
+        + GOOGLE_REQUEST_BASE_SPACING_MS
+        + Math.floor(Math.random() * GOOGLE_REQUEST_SPACING_JITTER_MS);
+    }
+  };
+
+  const queuedRequest = googleRequestQueue.then(run, run);
+  googleRequestQueue = queuedRequest.catch(() => {});
+  return queuedRequest;
+}
+
+async function runGoogleRequest(request, { retries = 4, label = 'Google API request' } = {}) {
+  let attempt = 0;
+
+  while (true) {
+    try {
+      return await runQueuedGoogleRequest(request, label);
     } catch (error) {
       if (attempt >= retries || !shouldRetryGoogleRequest(error)) {
         logToFile(`[sheet-sync] ${label} failed permanently: ${error.message}`, 'ERROR').catch(() => {});
@@ -575,11 +620,23 @@ async function runGoogleRequest(request, { retries = 4, label = 'Google API requ
         throw error;
       }
 
-      const delayMs = Math.min(1500 * (2 ** attempt), 10_000) + Math.floor(Math.random() * 350);
-      console.warn(
-        `${label} failed (attempt ${attempt + 1}/${retries + 1}). Retrying in ${delayMs}ms...`,
-      );
-      logToFile(`[sheet-sync] ${label} failed (attempt ${attempt + 1}/${retries + 1}): ${error.message}. Retrying in ${delayMs}ms.`, 'WARN').catch(() => {});
+      const quotaError = isQuotaGoogleRequestError(error);
+      if (quotaError) {
+        googleQuotaCooldownUntil = Math.max(googleQuotaCooldownUntil, Date.now() + GOOGLE_QUOTA_COOLDOWN_MS);
+      }
+
+      const delayMs = (quotaError ? GOOGLE_QUOTA_COOLDOWN_MS : Math.min(1500 * (2 ** attempt), 10_000))
+        + Math.floor(Math.random() * 1000);
+      const shouldLogWarning = !quotaError || Date.now() - lastQuotaWarningAt >= GOOGLE_QUOTA_LOG_INTERVAL_MS;
+      if (shouldLogWarning) {
+        if (quotaError) {
+          lastQuotaWarningAt = Date.now();
+        }
+        console.warn(
+          `${label} failed (attempt ${attempt + 1}/${retries + 1}). Retrying in ${delayMs}ms...`,
+        );
+        logToFile(`[sheet-sync] ${label} failed (attempt ${attempt + 1}/${retries + 1}): ${error.message}. Retrying in ${delayMs}ms.`, 'WARN').catch(() => {});
+      }
       await sleep(delayMs);
       attempt += 1;
     }
@@ -674,11 +731,34 @@ async function getDriveClient() {
   return driveClientPromise;
 }
 
-async function ensureSheetExists(sheets, spreadsheetId, sheetTitle) {
-  const spreadsheet = await runGoogleRequest(
+function invalidateSpreadsheetMetadataCache() {
+  spreadsheetMetadataCache = null;
+}
+
+async function getSpreadsheetMetadata(sheets, spreadsheetId, { forceRefresh = false } = {}) {
+  const now = Date.now();
+  if (
+    !forceRefresh
+    && spreadsheetMetadataCache?.spreadsheetId === spreadsheetId
+    && now - spreadsheetMetadataCache.loadedAt < SPREADSHEET_METADATA_TTL_MS
+  ) {
+    return spreadsheetMetadataCache.metadata;
+  }
+
+  const metadata = await runGoogleRequest(
     () => sheets.spreadsheets.get({ spreadsheetId }),
-    { label: `Load spreadsheet metadata for ${sheetTitle}` },
+    { label: 'Load spreadsheet metadata' },
   );
+  spreadsheetMetadataCache = {
+    spreadsheetId,
+    loadedAt: now,
+    metadata,
+  };
+  return metadata;
+}
+
+async function ensureSheetExists(sheets, spreadsheetId, sheetTitle) {
+  const spreadsheet = await getSpreadsheetMetadata(sheets, spreadsheetId);
   const existingSheets = spreadsheet.data.sheets ?? [];
   const found = existingSheets.some((sheet) => sheet.properties?.title === sheetTitle);
 
@@ -700,6 +780,7 @@ async function ensureSheetExists(sheets, spreadsheetId, sheetTitle) {
       }),
       { label: `Create sheet ${sheetTitle}` },
     );
+    invalidateSpreadsheetMetadataCache();
   }
 
   const expectedHeaders = sheetTitle === SHEET_NAMES.Subscribers
@@ -1075,10 +1156,7 @@ function buildBooleanCellFormat(value) {
 }
 
 async function getSheetMetadata(sheets, spreadsheetId, sheetTitle) {
-  const spreadsheet = await runGoogleRequest(
-    () => sheets.spreadsheets.get({ spreadsheetId }),
-    { label: `Load spreadsheet metadata for ${sheetTitle}` },
-  );
+  const spreadsheet = await getSpreadsheetMetadata(sheets, spreadsheetId);
   const sheet = (spreadsheet.data.sheets ?? []).find(
     (item) => item.properties?.title === sheetTitle,
   );
@@ -1205,9 +1283,16 @@ async function ensureSubscriberSheetPresentation(sheets, spreadsheetId) {
 }
 
 async function ensureSubscriberSheetPresentationSafely(sheets, spreadsheetId) {
+  const cacheKey = `${spreadsheetId}:${SHEET_NAMES.Subscribers}`;
+  const lastEnsuredAt = sheetPresentationEnsuredAt.get(cacheKey) || 0;
+  if (Date.now() - lastEnsuredAt < SHEET_PRESENTATION_TTL_MS) {
+    return;
+  }
+
   try {
     await ensureSubscriberSheetPresentation(sheets, spreadsheetId);
     await refreshSubscriberToggleFormatting(sheets, spreadsheetId);
+    sheetPresentationEnsuredAt.set(cacheKey, Date.now());
   } catch (error) {
     logToFile(`[sheet-sync] Ensure subscriber sheet presentation failed: ${error.message}`, 'ERROR').catch(() => {});
   }
@@ -1273,6 +1358,21 @@ async function ensureRedeemerAccountsSheetPresentation(sheets, spreadsheetId) {
               range: {
                 sheetId: sheet.properties.sheetId,
                 dimension: 'COLUMNS',
+                startIndex: 5,
+                endIndex: 6,
+              },
+              properties: {
+                pixelSize: 50,
+                hiddenByUser: false,
+              },
+              fields: 'pixelSize,hiddenByUser',
+            },
+          },
+          {
+            updateDimensionProperties: {
+              range: {
+                sheetId: sheet.properties.sheetId,
+                dimension: 'COLUMNS',
                 startIndex: 6,
                 endIndex: 11,
               },
@@ -1280,6 +1380,22 @@ async function ensureRedeemerAccountsSheetPresentation(sheets, spreadsheetId) {
                 pixelSize: 170,
               },
               fields: 'pixelSize',
+            },
+          },
+          {
+            repeatCell: {
+              range: {
+                sheetId: sheet.properties.sheetId,
+                startRowIndex: 1,
+                startColumnIndex: 5,
+                endColumnIndex: 6,
+              },
+              cell: {
+                userEnteredFormat: {
+                  wrapStrategy: 'CLIP',
+                },
+              },
+              fields: 'userEnteredFormat.wrapStrategy',
             },
           },
         ],
@@ -1290,8 +1406,15 @@ async function ensureRedeemerAccountsSheetPresentation(sheets, spreadsheetId) {
 }
 
 async function ensureRedeemerAccountsSheetPresentationSafely(sheets, spreadsheetId) {
+  const cacheKey = `${spreadsheetId}:${SHEET_NAMES.RedeemerAccounts}`;
+  const lastEnsuredAt = sheetPresentationEnsuredAt.get(cacheKey) || 0;
+  if (Date.now() - lastEnsuredAt < SHEET_PRESENTATION_TTL_MS) {
+    return;
+  }
+
   try {
     await ensureRedeemerAccountsSheetPresentation(sheets, spreadsheetId);
+    sheetPresentationEnsuredAt.set(cacheKey, Date.now());
   } catch (error) {
     logToFile(`[sheet-sync] Ensure redeemer account sheet presentation failed: ${error.message}`, 'ERROR').catch(() => {});
   }
@@ -1383,7 +1506,8 @@ async function refreshSubscriberToggleFormatting(sheets, spreadsheetId) {
   await formatSubscriberToggleCells(sheets, spreadsheetId, updates);
 }
 
-async function sortPromoCodeSheetByActive(sheets, spreadsheetId, sheetTitle) {
+async function performPromoCodeSheetSortByActive(sheets, spreadsheetId, sheetTitle) {
+  const sortKey = `${spreadsheetId}:${sheetTitle}`;
   const sheet = await getSheetMetadata(sheets, spreadsheetId, sheetTitle);
   await runGoogleRequest(
     () => sheets.spreadsheets.batchUpdate({
@@ -1415,6 +1539,32 @@ async function sortPromoCodeSheetByActive(sheets, spreadsheetId, sheetTitle) {
     }),
     { label: `Sort ${sheetTitle} by active status` },
   );
+  promoSheetSortLastRunAt.set(sortKey, Date.now());
+}
+
+async function sortPromoCodeSheetByActive(sheets, spreadsheetId, sheetTitle) {
+  const sortKey = `${spreadsheetId}:${sheetTitle}`;
+  const lastSortedAt = promoSheetSortLastRunAt.get(sortKey) || 0;
+  const elapsedMs = Date.now() - lastSortedAt;
+  if (elapsedMs >= PROMO_SHEET_SORT_DEBOUNCE_MS) {
+    await performPromoCodeSheetSortByActive(sheets, spreadsheetId, sheetTitle);
+    return true;
+  }
+
+  if (!promoSheetSortDebounceState.has(sortKey)) {
+    const delayMs = Math.max(PROMO_SHEET_SORT_DEBOUNCE_MS - elapsedMs, 1000);
+    const timer = setTimeout(() => {
+      promoSheetSortDebounceState.delete(sortKey);
+      performPromoCodeSheetSortByActive(sheets, spreadsheetId, sheetTitle)
+        .catch((error) => {
+          logToFile(`[sheet-sync] Debounced sort ${sheetTitle} failed: ${error.message}`, 'ERROR').catch(() => {});
+        });
+    }, delayMs);
+
+    promoSheetSortDebounceState.set(sortKey, timer);
+  }
+
+  return true;
 }
 
 async function sortAllPromoCodeSheets() {
@@ -1710,13 +1860,7 @@ async function deletePromoCodeRowsWithClient(sheets, spreadsheetId, sheetTitle, 
     return;
   }
 
-  const spreadsheet = await runGoogleRequest(
-    () => sheets.spreadsheets.get({ spreadsheetId }),
-    { label: `Load spreadsheet metadata for deleting rows in ${sheetTitle}` },
-  );
-  const sheet = (spreadsheet.data.sheets ?? []).find(
-    (item) => item.properties?.title === sheetTitle,
-  );
+  const sheet = await getSheetMetadata(sheets, spreadsheetId, sheetTitle);
 
   if (!sheet?.properties?.sheetId && sheet?.properties?.sheetId !== 0) {
     throw new Error(`Sheet is missing: ${sheetTitle}`);
@@ -1883,13 +2027,7 @@ async function removeSubscriberFromSheet(userId) {
     return { subscribed: false };
   }
 
-  const spreadsheet = await runGoogleRequest(
-    () => sheets.spreadsheets.get({ spreadsheetId }),
-    { label: 'Load spreadsheet metadata for subscriber deletion' },
-  );
-  const sheet = (spreadsheet.data.sheets ?? []).find(
-    (item) => item.properties?.title === SHEET_NAMES.Subscribers,
-  );
+  const sheet = await getSheetMetadata(sheets, spreadsheetId, SHEET_NAMES.Subscribers);
 
   if (!sheet?.properties?.sheetId && sheet?.properties?.sheetId !== 0) {
     throw new Error('Subscribers sheet is missing.');
@@ -3297,7 +3435,6 @@ async function syncRedeemerAccountsSheet(accounts) {
     accountStatus: row[11] || '',
     accountStatusDetails: row[12] || '',
   })));
-  await compactRedeemerAccountsSheetRows(sheets, spreadsheetId).catch(() => {});
   await ensureRedeemerAccountsSheetPresentationSafely(sheets, spreadsheetId);
 
   return rows;
@@ -3377,7 +3514,6 @@ async function patchRedeemerAccountsSheet(accountPatches) {
     };
   });
   setRedeemerAccountRowsCache(patchedRows);
-  await compactRedeemerAccountsSheetRows(sheets, spreadsheetId).catch(() => {});
   await ensureRedeemerAccountsSheetPresentationSafely(sheets, spreadsheetId);
 
   return batchUpdates.length;
@@ -3442,7 +3578,6 @@ async function normalizeRedeemerAccountSheetDates() {
     setRedeemerAccountRowsCache(existingRows);
   }
 
-  await compactRedeemerAccountsSheetRows(sheets, spreadsheetId).catch(() => {});
   await ensureRedeemerAccountsSheetPresentationSafely(sheets, spreadsheetId);
 
   return {
