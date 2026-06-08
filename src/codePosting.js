@@ -207,6 +207,31 @@ async function reserveRowsForPublishing(rows, gameType, logToFile = () => {}) {
   return reservedRows;
 }
 
+async function prepareRowsForPublishAttempt(rows, gameType, logToFile = () => {}) {
+  return reserveRowsForPublishing(claimRowsForPosting(
+    filterRecentlyPostedRows(rows, gameType, logToFile),
+    gameType,
+    logToFile,
+  ), gameType, logToFile);
+}
+
+async function releaseRowsReservedForPublishing(rows, gameType) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return;
+  }
+
+  await Promise.all(rows.map((row) => releaseProcessedCodeReservation({
+    game: gameType,
+    normalizedCode: row.normalizedCode || row.code,
+    reservationId: row.dedupeReservationId,
+  }).catch(() => false)));
+  releaseRowsForPosting(rows, gameType);
+}
+
+function buildPublicationRowKey(row) {
+  return `${row?.rowNumber || ''}:${normalizeCodeValue(row?.code || '')}`;
+}
+
 export function getGameChannelId(game) {
   return getGameDefinition(game).channelId;
 }
@@ -267,13 +292,12 @@ async function publishRowsToTargets(
   {
     logToFile = () => {},
     markSentFn = null,
+    rowsAlreadyReserved = false,
   } = {},
 ) {
-  const rowsToPublish = await reserveRowsForPublishing(claimRowsForPosting(
-    filterRecentlyPostedRows(rows, gameType, logToFile),
-    gameType,
-    logToFile,
-  ), gameType, logToFile);
+  const rowsToPublish = rowsAlreadyReserved
+    ? rows
+    : await prepareRowsForPublishAttempt(rows, gameType, logToFile);
   const rowChunks = chunkArray(rowsToPublish, botConfig.maxCodesPerMessage);
   const postedRows = [];
 
@@ -342,18 +366,22 @@ async function publishRowsToTargets(
     }
   } finally {
     const unpostedRows = rowsToPublish.filter((row) => !postedRows.some((postedRow) => postedRow.rowNumber === row.rowNumber && postedRow.code === row.code));
-    await Promise.all(unpostedRows.map((row) => releaseProcessedCodeReservation({
-      game: gameType,
-      normalizedCode: row.normalizedCode || row.code,
-      reservationId: row.dedupeReservationId,
-    }).catch(() => false)));
-    releaseRowsForPosting(rowsToPublish, gameType);
+    await releaseRowsReservedForPublishing(unpostedRows, gameType);
+    releaseRowsForPosting(postedRows, gameType);
   }
 
   return postedRows;
 }
 
 async function prepareRowsForPublication(gameType, rows, logToFile = () => {}) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return {
+      rowsToPost: [],
+      rowNumbersToDelete: [],
+      rowNumbersToFinalize: [],
+    };
+  }
+
   return prepareRowsForPublicationByGame(gameType, rows, logToFile);
 }
 
@@ -452,10 +480,21 @@ export async function publishCodeSubmission(
     };
   }
 
+  const publishAttemptRows = await prepareRowsForPublishAttempt(matchedRows, submission.game, promoLogToFile);
+  let preparedRows;
+  try {
+    preparedRows = await prepareRowsForPublication(submission.game, publishAttemptRows, promoLogToFile);
+  } catch (error) {
+    await releaseRowsReservedForPublishing(publishAttemptRows, submission.game);
+    throw error;
+  }
+
   const {
     rowsToPost,
     rowNumbersToDelete,
-  } = await prepareRowsForPublication(submission.game, matchedRows, promoLogToFile);
+  } = preparedRows;
+  const rowsToPostKeys = new Set(rowsToPost.map(buildPublicationRowKey));
+  const rowsNotPosted = publishAttemptRows.filter((row) => !rowsToPostKeys.has(buildPublicationRowKey(row)));
 
   if (rowNumbersToDelete.length > 0) {
     try {
@@ -465,11 +504,14 @@ export async function publishCodeSubmission(
     }
   }
 
+  await releaseRowsReservedForPublishing(rowsNotPosted, submission.game);
+
   let postedRows = [];
   if (rowsToPost.length > 0) {
     postedRows = await publishRowsToTargets(client, rowsToPost, submission.game, channelId, {
       logToFile,
       markSentFn,
+      rowsAlreadyReserved: true,
     });
     await autoRedeemPendingCodes({
       gameType: submission.game,
@@ -510,14 +552,25 @@ export async function processGameCodes(
     }
 
     const deleteCodesFn = getDeleteCodesFn(gameType);
+    const publishAttemptRows = await prepareRowsForPublishAttempt(pendingRows, gameType, promoLogToFile);
+    let preparedRows;
+    try {
+      preparedRows = await prepareRowsForPublication(gameType, publishAttemptRows, promoLogToFile);
+    } catch (error) {
+      await releaseRowsReservedForPublishing(publishAttemptRows, gameType);
+      throw error;
+    }
+
     const {
       rowsToPost,
       rowNumbersToDelete,
       rowNumbersToFinalize,
-    } = await prepareRowsForPublication(gameType, pendingRows, promoLogToFile);
+    } = preparedRows;
+    const rowsToPostKeys = new Set(rowsToPost.map(buildPublicationRowKey));
+    const rowsNotPosted = publishAttemptRows.filter((row) => !rowsToPostKeys.has(buildPublicationRowKey(row)));
 
     logToFile(
-      `Prepared ${getGameLabel(gameType)} pending rows: total=${pendingRows.length}, toPost=${rowsToPost.length}, toDelete=${rowNumbersToDelete.length}, toFinalize=${rowNumbersToFinalize?.length || 0}.`,
+      `Prepared ${getGameLabel(gameType)} pending rows: total=${pendingRows.length}, candidates=${publishAttemptRows.length}, toPost=${rowsToPost.length}, toDelete=${rowNumbersToDelete.length}, toFinalize=${rowNumbersToFinalize?.length || 0}.`,
     );
 
     if (rowNumbersToDelete.length > 0) {
@@ -528,10 +581,13 @@ export async function processGameCodes(
       }
     }
 
+    await releaseRowsReservedForPublishing(rowsNotPosted, gameType);
+
     if (rowsToPost.length > 0) {
       const postedRows = await publishRowsToTargets(client, rowsToPost, gameType, channelId, {
         logToFile,
         markSentFn,
+        rowsAlreadyReserved: true,
       });
       await autoRedeemPendingCodes({
         gameType,
