@@ -1681,6 +1681,42 @@ function isPromoCodeValidationCooldownActive(checkedAt, nowMs = Date.now()) {
     && (nowMs - checkedAtMs) < PROMO_CODE_VALIDATION_RETRY_COOLDOWN_MS;
 }
 
+function createCachedPromoSkipStats() {
+  return {
+    total: 0,
+    reasons: {},
+    classifications: {},
+    sample: [],
+  };
+}
+
+function incrementCounter(counter, key) {
+  const normalizedKey = String(key || 'unknown').trim() || 'unknown';
+  counter[normalizedKey] = (counter[normalizedKey] || 0) + 1;
+}
+
+function recordCachedPromoSkip(stats, code, cacheCheck) {
+  const classification = cacheCheck?.entry?.classification || 'unknown';
+  const reason = cacheCheck?.reason || 'cached';
+  stats.total += 1;
+  incrementCounter(stats.reasons, reason);
+  incrementCounter(stats.classifications, classification);
+
+  if (stats.sample.length < 5) {
+    const nextCheckAt = cacheCheck?.entry?.nextCheckAt || '';
+    stats.sample.push(
+      `${code}:${reason}:${classification}${nextCheckAt ? ` nextCheckAt=${nextCheckAt}` : ''}`,
+    );
+  }
+}
+
+function formatCounter(counter) {
+  return Object.entries(counter)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, value]) => `${key}=${value}`)
+    .join(' ');
+}
+
 async function updatePromoCodeValidation(sheetTitle, updates) {
   if (updates.length === 0) {
     return;
@@ -1781,6 +1817,7 @@ async function importCodes(sheetTitle, data, { source = 'parser' } = {}) {
   const existingCodes = await getExistingCodes(sheets, spreadsheetId, sheetTitle);
   const newCodes = [];
   const descriptionUpdates = [];
+  const cachedSkipStats = createCachedPromoSkipStats();
 
   for (const { code, description } of parsedCodes) {
     const existingRow = existingCodes.get(code);
@@ -1807,9 +1844,7 @@ async function importCodes(sheetTitle, data, { source = 'parser' } = {}) {
     if (gameKey) {
       const cacheCheck = await checkPromoValidationCache(gameKey, code);
       if (cacheCheck.skip) {
-        logToFile(
-          `Skipped cached non-live promo code before sheet import: game=${gameKey} code=${code} reason=${cacheCheck.reason} classification=${cacheCheck.entry?.classification || ''} nextCheckAt=${cacheCheck.entry?.nextCheckAt || ''}`,
-        ).catch(() => {});
+        recordCachedPromoSkip(cachedSkipStats, code, cacheCheck);
         continue;
       }
 
@@ -1839,6 +1874,12 @@ async function importCodes(sheetTitle, data, { source = 'parser' } = {}) {
     if (newCodes.length >= EMBED_LIMIT) {
       break;
     }
+  }
+
+  if (cachedSkipStats.total > 0) {
+    logToFile(
+      `Skipped cached non-live ${gameKey || sheetTitle} promo codes before sheet import: total=${cachedSkipStats.total} reasons={${formatCounter(cachedSkipStats.reasons)}} classifications={${formatCounter(cachedSkipStats.classifications)}} sample=${cachedSkipStats.sample.join(', ')}`,
+    ).catch(() => {});
   }
 
   if (newCodes.length === 0) {
