@@ -9,6 +9,9 @@ import {
   MarkCodesSentGI,
   MarkCodesSentHSR,
   MarkCodesSentZZZ,
+  MaterializeLiveCodeRowsGI,
+  MaterializeLiveCodeRowsHSR,
+  MaterializeLiveCodeRowsZZZ,
 } from './database.js';
 
 const GAME_DEFINITIONS = [
@@ -18,6 +21,7 @@ const GAME_DEFINITIONS = [
     channelId: CONSTS.Genshin_Impact_CHANNEL_ID,
     importFn: ImportCodeGI,
     getPendingFn: GetPendingCodeInfosGI,
+    materializeLiveRowsFn: MaterializeLiveCodeRowsGI,
     markSentFn: MarkCodesSentGI,
     commandAliases: ['genshin', 'gi'],
     placeholder: new CONSTS.PromoCodeInfo(
@@ -31,6 +35,7 @@ const GAME_DEFINITIONS = [
     channelId: CONSTS.HSR_CHANNEL_ID,
     importFn: ImportCodeHSR,
     getPendingFn: GetPendingCodeInfosHSR,
+    materializeLiveRowsFn: MaterializeLiveCodeRowsHSR,
     markSentFn: MarkCodesSentHSR,
     commandAliases: ['hsr', 'starrail'],
     placeholder: new CONSTS.PromoCodeInfo(
@@ -44,6 +49,7 @@ const GAME_DEFINITIONS = [
     channelId: CONSTS.ZZZ_CHANNEL_ID,
     importFn: ImportCodeZZZ,
     getPendingFn: GetPendingCodeInfosZZZ,
+    materializeLiveRowsFn: MaterializeLiveCodeRowsZZZ,
     markSentFn: MarkCodesSentZZZ,
     commandAliases: ['zzz', 'zenless'],
     placeholder: new CONSTS.PromoCodeInfo(
@@ -84,6 +90,7 @@ export function buildGameJobs(parserPayloadsByGame = new Map()) {
     gameType: definition.game,
     channelId: definition.channelId,
     getPendingFn: definition.getPendingFn,
+    materializeLiveRowsFn: definition.materializeLiveRowsFn,
     markSentFn: definition.markSentFn,
   }));
 }

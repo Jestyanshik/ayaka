@@ -15,8 +15,13 @@ import {
 } from '../database.js';
 import { listSubscriberRows } from '../subscribers.js';
 import { normalizeCodeValue } from '../codeIdentity.js';
+import { sendErrorReport } from '../discordClient.js';
 import { listRedeemerAccounts } from './accountStore.js';
 import { markRedeemerAccountIssue, markRedeemerAccountWorking } from './accountStatus.js';
+import {
+  isValidationAccountErrorClassification,
+  savePromoValidationResult,
+} from '../promoValidationCache.js';
 import {
   buildRetryAfterAt,
   checkAutoRedeemAttempt,
@@ -42,6 +47,8 @@ const VALIDATION_LABEL_FALLBACKS = {
   zzz: [],
 };
 const SUBSCRIBER_BACKFILL_CACHE_PATH = path.join(projectRoot, 'data', 'subscriber-active-code-backfill.json');
+const validationAccountErrorReportLastSentAt = new Map();
+const VALIDATION_ACCOUNT_ERROR_REPORT_THROTTLE_MS = 30 * 60 * 1000;
 
 async function getSubscriberPreferencesMap() {
   const subscriberRows = await listSubscriberRows();
@@ -140,8 +147,52 @@ function mapValidationState(classification) {
   }
 }
 
+function buildPostReason(classification, text = '') {
+  const normalizedClassification = normalizeStatus(classification) || 'unknown';
+  const normalizedText = String(text || '').trim();
+  return normalizedText
+    ? `validation_${normalizedClassification}: ${normalizedText}`
+    : `validation_${normalizedClassification}`;
+}
+
 function isLiveCodeClassification(classification) {
   return new Set(['success', 'already_redeemed']).has(normalizeStatus(classification));
+}
+
+async function rememberPromoValidationResult({
+  gameKey,
+  row,
+  classification,
+  text = '',
+  logToFile = () => {},
+}) {
+  try {
+    if (isValidationAccountErrorClassification(classification)) {
+      const reportKey = `${gameKey}:${normalizeStatus(classification)}`;
+      const lastSentAt = validationAccountErrorReportLastSentAt.get(reportKey) || 0;
+      const message = `Validation account error while checking promo code. game=${gameKey} code=${row.code} classification=${normalizeStatus(classification)} text=${text || '(empty)'}`;
+      logToFile(message, 'WARN');
+      if (Date.now() - lastSentAt >= VALIDATION_ACCOUNT_ERROR_REPORT_THROTTLE_MS) {
+        validationAccountErrorReportLastSentAt.set(reportKey, Date.now());
+        sendErrorReport(message, {
+          title: 'Promo validation account error',
+          fileName: 'promo-validation-account-error.txt',
+        }).catch(() => {});
+      }
+    }
+
+    await savePromoValidationResult({
+      game: gameKey,
+      code: row.code,
+      originalCode: row.code,
+      classification,
+      text,
+      source: row.source || '',
+      checkedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    logToFile(`Failed to store promo validation cache: game=${gameKey} code=${row.code} error=${error.message}`, 'WARN');
+  }
 }
 
 function shouldRetryWithAnotherValidationAccount(classification) {
@@ -754,6 +805,7 @@ async function processGenshinRows(rows, logToFile = () => {}) {
       active: validationState.active,
       redeemStatus: validationState.redeemStatus,
       checkedAt: formatCheckedAt(),
+      postReason: '',
     });
 
     if (row !== rows[rows.length - 1]) {
@@ -889,9 +941,20 @@ export async function prepareGenshinRowsForPublication(rows, logToFile = () => {
       redeemStatus: validationState.redeemStatus,
       checkedAt: formatCheckedAt(),
     });
+    await rememberPromoValidationResult({
+      gameKey: 'genshin',
+      row,
+      classification: validationClassification,
+      text: validationText,
+      logToFile,
+    });
 
     if (normalizeStatus(validationClassification) === 'invalid') {
-      rowNumbersToDelete.push(row.rowNumber);
+      validationUpdates[validationUpdates.length - 1].postReason = buildPostReason(validationClassification, validationText);
+      logToFile(`Code ${row.code} not posted: validation_result=${normalizeStatus(validationClassification) || 'unknown'} text="${validationText || '(empty)'}" action=cache_and_delete`);
+      if (row.rowNumber > 0) {
+        rowNumbersToDelete.push(row.rowNumber);
+      }
       if (row !== rows[rows.length - 1]) {
         await waitBetweenRedeemStatusChecks(logToFile, 'next code validation');
       }
@@ -900,13 +963,24 @@ export async function prepareGenshinRowsForPublication(rows, logToFile = () => {
 
     if (!isLiveCodeClassification(validationClassification)) {
       rowNumbersToFinalize.push(row.rowNumber);
+      if (row.rowNumber > 0 && !rowNumbersToDelete.includes(row.rowNumber)) {
+        rowNumbersToDelete.push(row.rowNumber);
+      }
+      validationUpdates[validationUpdates.length - 1].postReason = buildPostReason(validationClassification, validationText);
+      logToFile(`Code ${row.code} not posted: validation_result=${normalizeStatus(validationClassification) || 'unknown'} text="${validationText || '(empty)'}" action=cache_and_delete`);
       if (row !== rows[rows.length - 1]) {
         await waitBetweenRedeemStatusChecks(logToFile, 'next code validation');
       }
       continue;
     }
 
-    rowsToPost.push(row);
+    rowsToPost.push({
+      ...row,
+      active: 'TRUE',
+      validationClassification: normalizeStatus(validationClassification),
+      validationText,
+      checkedAt: validationUpdates[validationUpdates.length - 1].checkedAt,
+    });
 
     for (const account of otherAccounts) {
       try {
@@ -935,8 +1009,9 @@ export async function prepareGenshinRowsForPublication(rows, logToFile = () => {
     }
   }
 
-  if (validationUpdates.length > 0) {
-    await runSheetSyncSafely('Update Genshin validation rows', () => UpdateCodeValidationGI(validationUpdates), logToFile);
+  const sheetValidationUpdates = validationUpdates.filter((entry) => entry.rowNumber > 0);
+  if (sheetValidationUpdates.length > 0) {
+    await runSheetSyncSafely('Update Genshin validation rows', () => UpdateCodeValidationGI(sheetValidationUpdates), logToFile);
   }
 
   return {
@@ -991,10 +1066,22 @@ async function prepareDirectRowsForPublication(gameType, rows, logToFile = () =>
       active: validationState.active,
       redeemStatus: validationState.redeemStatus,
       checkedAt: formatCheckedAt(),
+      postReason: '',
+    });
+    await rememberPromoValidationResult({
+      gameKey,
+      row,
+      classification: validationClassification,
+      text: validationText,
+      logToFile,
     });
 
     if (normalizeStatus(validationClassification) === 'invalid') {
-      rowNumbersToDelete.push(row.rowNumber);
+      validationUpdates[validationUpdates.length - 1].postReason = buildPostReason(validationClassification, validationText);
+      logToFile(`Code ${row.code} not posted: validation_result=${normalizeStatus(validationClassification) || 'unknown'} text="${validationText || '(empty)'}" action=cache_and_delete`);
+      if (row.rowNumber > 0) {
+        rowNumbersToDelete.push(row.rowNumber);
+      }
       if (row !== rows[rows.length - 1]) {
         await waitBetweenRedeemStatusChecks(logToFile, 'next code validation');
       }
@@ -1003,13 +1090,24 @@ async function prepareDirectRowsForPublication(gameType, rows, logToFile = () =>
 
     if (!isLiveCodeClassification(validationClassification)) {
       rowNumbersToFinalize.push(row.rowNumber);
+      if (row.rowNumber > 0 && !rowNumbersToDelete.includes(row.rowNumber)) {
+        rowNumbersToDelete.push(row.rowNumber);
+      }
+      validationUpdates[validationUpdates.length - 1].postReason = buildPostReason(validationClassification, validationText);
+      logToFile(`Code ${row.code} not posted: validation_result=${normalizeStatus(validationClassification) || 'unknown'} text="${validationText || '(empty)'}" action=cache_and_delete`);
       if (row !== rows[rows.length - 1]) {
         await waitBetweenRedeemStatusChecks(logToFile, 'next code validation');
       }
       continue;
     }
 
-    rowsToPost.push(row);
+    rowsToPost.push({
+      ...row,
+      active: 'TRUE',
+      validationClassification: normalizeStatus(validationClassification),
+      validationText,
+      checkedAt: validationUpdates[validationUpdates.length - 1].checkedAt,
+    });
 
     for (const account of otherAccounts) {
       try {
@@ -1039,8 +1137,9 @@ async function prepareDirectRowsForPublication(gameType, rows, logToFile = () =>
   }
 
   const { updateRows } = getGameValidationReadModel(gameType);
-  if (validationUpdates.length > 0) {
-    await runSheetSyncSafely(`Update ${gameKey.toUpperCase()} validation rows`, () => updateRows(validationUpdates), logToFile);
+  const sheetValidationUpdates = validationUpdates.filter((entry) => entry.rowNumber > 0);
+  if (sheetValidationUpdates.length > 0) {
+    await runSheetSyncSafely(`Update ${gameKey.toUpperCase()} validation rows`, () => updateRows(sheetValidationUpdates), logToFile);
   }
 
   return {
@@ -1291,6 +1390,7 @@ export async function revalidateActiveGenshinCodes(logToFile = () => {}) {
         active: state.active,
         redeemStatus: state.redeemStatus,
         checkedAt: formatCheckedAt(),
+        postReason: isLiveCodeClassification(result.classification) ? '' : buildPostReason(result.classification, result.text),
       });
       logToFile(`Daily revalidation result: code=${row.code} classification=${result.classification} text=${result.text || '(empty)'}`);
     } catch (error) {
@@ -1299,6 +1399,7 @@ export async function revalidateActiveGenshinCodes(logToFile = () => {}) {
         active: row.active,
         redeemStatus: row.redeemStatus || 'error',
         checkedAt: formatCheckedAt(),
+        postReason: buildPostReason('error', error.message),
       });
       logToFile(`Daily revalidation failed: code=${row.code} error=${error.message}`, 'ERROR');
     }
@@ -1345,6 +1446,7 @@ async function revalidateActiveCodesForGame(gameType, logToFile = () => {}) {
         active: state.active,
         redeemStatus: state.redeemStatus,
         checkedAt: formatCheckedAt(),
+        postReason: isLiveCodeClassification(result.classification) ? '' : buildPostReason(result.classification, result.text),
       });
       logToFile(`Daily revalidation result: code=${row.code} classification=${result.classification} text=${result.text || '(empty)'}`);
     } catch (error) {
@@ -1353,6 +1455,7 @@ async function revalidateActiveCodesForGame(gameType, logToFile = () => {}) {
         active: row.active,
         redeemStatus: row.redeemStatus || 'error',
         checkedAt: formatCheckedAt(),
+        postReason: buildPostReason('error', error.message),
       });
       logToFile(`Daily revalidation failed: code=${row.code} error=${error.message}`, 'ERROR');
     }

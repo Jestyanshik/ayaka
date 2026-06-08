@@ -136,7 +136,7 @@ export class DiscordBot {
     }
   }
 
-  async processGameCodes({ parseFunc, gameType, channelId, getPendingFn, markSentFn }) {
+  async processGameCodes({ parseFunc, gameType, channelId, getPendingFn, materializeLiveRowsFn, markSentFn }) {
     return processGameCodesJob(
       this.client,
       {
@@ -144,6 +144,7 @@ export class DiscordBot {
         gameType,
         channelId,
         getPendingFn,
+        materializeLiveRowsFn,
         markSentFn,
       },
       {

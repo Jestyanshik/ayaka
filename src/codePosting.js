@@ -244,6 +244,10 @@ export function getPendingCodesFn(game) {
   return getGameDefinition(game).getPendingFn;
 }
 
+export function getMaterializeLiveRowsFn(game) {
+  return getGameDefinition(game).materializeLiveRowsFn;
+}
+
 export function getMarkCodesSentFn(game) {
   return getGameDefinition(game).markSentFn;
 }
@@ -453,6 +457,7 @@ export async function publishCodeSubmission(
 ) {
   const importFn = getGameImportFn(submission.game);
   const getPendingFn = getPendingCodesFn(submission.game);
+  const materializeLiveRowsFn = getMaterializeLiveRowsFn(submission.game);
   const markSentFn = getMarkCodesSentFn(submission.game);
   const deleteCodesFn = getDeleteCodesFn(submission.game);
   const channelId = getGameChannelId(submission.game);
@@ -508,7 +513,15 @@ export async function publishCodeSubmission(
 
   let postedRows = [];
   if (rowsToPost.length > 0) {
-    postedRows = await publishRowsToTargets(client, rowsToPost, submission.game, channelId, {
+    let materializedRowsToPost;
+    try {
+      materializedRowsToPost = await materializeLiveRowsFn(rowsToPost);
+    } catch (error) {
+      await releaseRowsReservedForPublishing(rowsToPost, submission.game);
+      throw error;
+    }
+
+    postedRows = await publishRowsToTargets(client, materializedRowsToPost, submission.game, channelId, {
       logToFile,
       markSentFn,
       rowsAlreadyReserved: true,
@@ -534,6 +547,7 @@ export async function processGameCodes(
     gameType,
     channelId,
     getPendingFn,
+    materializeLiveRowsFn,
     markSentFn,
   },
   {
@@ -584,7 +598,15 @@ export async function processGameCodes(
     await releaseRowsReservedForPublishing(rowsNotPosted, gameType);
 
     if (rowsToPost.length > 0) {
-      const postedRows = await publishRowsToTargets(client, rowsToPost, gameType, channelId, {
+      let materializedRowsToPost;
+      try {
+        materializedRowsToPost = await materializeLiveRowsFn(rowsToPost);
+      } catch (error) {
+        await releaseRowsReservedForPublishing(rowsToPost, gameType);
+        throw error;
+      }
+
+      const postedRows = await publishRowsToTargets(client, materializedRowsToPost, gameType, channelId, {
         logToFile,
         markSentFn,
         rowsAlreadyReserved: true,

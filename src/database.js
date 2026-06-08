@@ -8,6 +8,11 @@ import { logToFile } from './logger.js';
 import { normalizeCodeValue } from './codeIdentity.js';
 import { formatSheetDate, normalizeSheetTimestamp, parseSheetDateMs } from './sheetDate.js';
 import { getRedeemGame } from './redeemer/constants.js';
+import {
+  checkPromoValidationCache,
+  listDuePromoValidationCandidates,
+  rememberPromoValidationCandidate,
+} from './promoValidationCache.js';
 
 const SHEET_NAMES = {
   Genshin_Impact_Codes: 'genshin_codes',
@@ -17,7 +22,7 @@ const SHEET_NAMES = {
   RedeemerAccounts: 'redeemer_accounts',
 };
 const SHEET_HEADERS = {
-  codes: [['Code', 'Contents', 'AddedAt', 'Sent', 'SentAt', 'Source', 'Active', 'Redeem status', 'Checked at']],
+  codes: [['Code', 'Contents', 'AddedAt', 'Posted to Discord', 'Posted at', 'Source', 'Active', 'Redeem status', 'Checked at', 'Post reason']],
   subscribers: [[
     'Username',
     'UserId',
@@ -84,6 +89,7 @@ const GOOGLE_QUOTA_LOG_INTERVAL_MS = 30_000;
 const SPREADSHEET_METADATA_TTL_MS = 10 * 60_000;
 const SHEET_PRESENTATION_TTL_MS = 15 * 60_000;
 const PROMO_SHEET_SORT_DEBOUNCE_MS = 45_000;
+const PROMO_CODE_VALIDATION_RETRY_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 const PROMO_CODE_PATTERN = /^[A-Z0-9]{5,20}$/u;
 const BLOCKED_CODE_SUBSTRINGS = [
   'FUCK',
@@ -911,7 +917,7 @@ async function getExistingCodes(sheets, spreadsheetId, sheetTitle) {
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${sheetTitle}!A2:I`,
+      range: `${sheetTitle}!A2:J`,
     }),
     { label: `Read existing codes from ${sheetTitle}` },
   );
@@ -930,6 +936,7 @@ async function getExistingCodes(sheets, spreadsheetId, sheetTitle) {
         active: row[6]?.trim() || '',
         redeemStatus: row[7]?.trim() || '',
         checkedAt: row[8]?.trim() || '',
+        postReason: row[9]?.trim() || '',
       }))
       .filter((row) => row.code)
       .map((row) => [row.code, row]),
@@ -940,7 +947,7 @@ async function appendCodes(sheets, spreadsheetId, sheetTitle, rows) {
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.append({
       spreadsheetId,
-      range: `${sheetTitle}!A:I`,
+      range: `${sheetTitle}!A:J`,
       valueInputOption: 'RAW',
       insertDataOption: 'INSERT_ROWS',
       requestBody: {
@@ -961,6 +968,7 @@ async function appendCodes(sheets, spreadsheetId, sheetTitle, rows) {
       'sent status',
     );
   }
+  return rowNumbers;
 }
 
 async function updateCodeDescriptions(sheets, spreadsheetId, sheetTitle, updates) {
@@ -1002,7 +1010,7 @@ async function getPendingCodes(sheets, spreadsheetId, sheetTitle) {
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${sheetTitle}!A2:I`,
+      range: `${sheetTitle}!A2:J`,
     }),
     { label: `Read pending codes from ${sheetTitle}` },
   );
@@ -1014,8 +1022,9 @@ async function getPendingCodes(sheets, spreadsheetId, sheetTitle) {
     'unusable',
     'max_usage_reached',
   ]);
+  const gameKey = getPromoValidationGameKeyForSheet(sheetTitle);
 
-  const normalizedRows = rows
+  let normalizedRows = rows
     .map((row, index) => ({
       rowNumber: index + 2,
       code: normalizePromoCodeToken(row[0]),
@@ -1027,8 +1036,39 @@ async function getPendingCodes(sheets, spreadsheetId, sheetTitle) {
       active: row[6]?.trim() || '',
       redeemStatus: row[7]?.trim() || '',
       checkedAt: row[8]?.trim() || '',
+      postReason: row[9]?.trim() || '',
     }))
     .filter((row) => Boolean(row.code));
+
+  if (gameKey) {
+    const existingCodes = new Set(normalizedRows.map((row) => row.code));
+    const dueCacheCandidates = (await listDuePromoValidationCandidates(gameKey))
+      .filter((entry) => !existingCodes.has(entry.code))
+      .slice(0, EMBED_LIMIT);
+
+    if (dueCacheCandidates.length > 0) {
+      const addedAt = formatAddedAt();
+      normalizedRows = [
+        ...normalizedRows,
+        ...dueCacheCandidates.map((entry, index) => ({
+          rowNumber: -(index + 1),
+          code: entry.code,
+          description: entry.description || '',
+          addedAt: entry.discoveredAt || addedAt,
+          sent: false,
+          sentAt: '',
+          source: entry.source || 'validation-cache',
+          active: '',
+          redeemStatus: '',
+          checkedAt: '',
+          postReason: 'pending_validation_retry',
+        })),
+      ];
+      logToFile(
+        `Queued ${dueCacheCandidates.length} cached promo validation candidate(s) for ${gameKey}: ${dueCacheCandidates.map((entry) => entry.code).join(', ')}`,
+      ).catch(() => {});
+    }
+  }
 
   const sentCodes = new Set(
     normalizedRows
@@ -1043,7 +1083,25 @@ async function getPendingCodes(sheets, spreadsheetId, sheetTitle) {
     }
 
     const normalizedStatus = String(row.redeemStatus || '').trim().toLowerCase();
-    if (finalizedStatuses.has(normalizedStatus)) {
+    const hasValidationStatus = Boolean(normalizedStatus);
+    const isNonLiveUnpostedSheetRow = hasValidationStatus && !row.sent;
+
+    if (
+      isPromoCodeValidationRetryStatus(normalizedStatus)
+      && isPromoCodeValidationCooldownActive(row.checkedAt)
+      && !isNonLiveUnpostedSheetRow
+    ) {
+      continue;
+    }
+
+    if (gameKey) {
+      const cacheCheck = await checkPromoValidationCache(gameKey, row.code);
+      if (cacheCheck.skip && !isNonLiveUnpostedSheetRow) {
+        continue;
+      }
+    }
+
+    if (finalizedStatuses.has(normalizedStatus) && !isNonLiveUnpostedSheetRow) {
       continue;
     }
 
@@ -1058,7 +1116,7 @@ async function cleanSuspiciousCodeDescriptionsInSheet(sheetTitle) {
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${sheetTitle}!A2:I`,
+      range: `${sheetTitle}!A2:J`,
     }),
     { label: `Read codes for description cleanup from ${sheetTitle}` },
   );
@@ -1520,7 +1578,7 @@ async function performPromoCodeSheetSortByActive(sheets, spreadsheetId, sheetTit
                 sheetId: sheet.properties.sheetId,
                 startRowIndex: 1,
                 startColumnIndex: 0,
-                endColumnIndex: 9,
+                endColumnIndex: 10,
               },
               sortSpecs: [
                 {
@@ -1591,6 +1649,38 @@ function parseUpdatedRowNumbers(updatedRange = '') {
   return Array.from({ length: end - start + 1 }, (_, index) => start + index);
 }
 
+function isPromoCodeValidationRetryStatus(status) {
+  return new Set([
+    'unknown',
+    'cooldown',
+    'api_error',
+    'network_timeout',
+    'unknown_error',
+    'error',
+  ]).has(
+    String(status || '').trim().toLowerCase(),
+  );
+}
+
+function getPromoValidationGameKeyForSheet(sheetTitle) {
+  switch (sheetTitle) {
+    case SHEET_NAMES.Genshin_Impact_Codes:
+      return 'genshin';
+    case SHEET_NAMES.Honkai_Star_Rail_Codes:
+      return 'hsr';
+    case SHEET_NAMES.Zenless_Zone_Zero_Codes:
+      return 'zzz';
+    default:
+      return '';
+  }
+}
+
+function isPromoCodeValidationCooldownActive(checkedAt, nowMs = Date.now()) {
+  const checkedAtMs = parseSheetDateMs(checkedAt);
+  return Number.isFinite(checkedAtMs)
+    && (nowMs - checkedAtMs) < PROMO_CODE_VALIDATION_RETRY_COOLDOWN_MS;
+}
+
 async function updatePromoCodeValidation(sheetTitle, updates) {
   if (updates.length === 0) {
     return;
@@ -1607,6 +1697,7 @@ async function updatePromoCodeValidation(sheetTitle, updates) {
           active,
           redeemStatus,
           checkedAt,
+          postReason = '',
         }) => ([
           {
             range: `${sheetTitle}!G${rowNumber}`,
@@ -1619,6 +1710,10 @@ async function updatePromoCodeValidation(sheetTitle, updates) {
           {
             range: `${sheetTitle}!I${rowNumber}`,
             values: [[checkedAt]],
+          },
+          {
+            range: `${sheetTitle}!J${rowNumber}`,
+            values: [[postReason]],
           },
         ])),
       },
@@ -1677,6 +1772,7 @@ async function importCodes(sheetTitle, data, { source = 'parser' } = {}) {
   const { sheets, spreadsheetId } = await ensureSheetsReady();
   await cleanupMalformedPromoCodeRows(sheets, spreadsheetId, sheetTitle);
   const parsedCodes = parsePromoCodes(data).filter(({ code, description }) => !isSuspiciousParserCodeEntry(code, description, source));
+  const gameKey = getPromoValidationGameKeyForSheet(sheetTitle);
 
   if (parsedCodes.length === 0) {
     return [];
@@ -1708,6 +1804,26 @@ async function importCodes(sheetTitle, data, { source = 'parser' } = {}) {
       continue;
     }
 
+    if (gameKey) {
+      const cacheCheck = await checkPromoValidationCache(gameKey, code);
+      if (cacheCheck.skip) {
+        logToFile(
+          `Skipped cached non-live promo code before sheet import: game=${gameKey} code=${code} reason=${cacheCheck.reason} classification=${cacheCheck.entry?.classification || ''} nextCheckAt=${cacheCheck.entry?.nextCheckAt || ''}`,
+        ).catch(() => {});
+        continue;
+      }
+
+      await rememberPromoValidationCandidate({
+        game: gameKey,
+        code,
+        originalCode: code,
+        source: normalizeSource(source, 'parser'),
+        discoveredAt: new Date().toISOString(),
+      }).catch((error) => {
+        logToFile(`Failed to remember promo validation candidate ${gameKey}/${code}: ${error.message}`, 'WARN').catch(() => {});
+      });
+    }
+
     existingCodes.set(code, {
       rowNumber: -1,
       code,
@@ -1737,15 +1853,73 @@ async function importCodes(sheetTitle, data, { source = 'parser' } = {}) {
     await updateCodeDescriptions(sheets, spreadsheetId, sheetTitle, descriptionUpdates);
   }
 
-  await appendCodes(
-    sheets,
-    spreadsheetId,
-    sheetTitle,
-    newCodes.map(({ code, description, addedAt, source: rowSource }) => [code, description, addedAt, 'false', '', rowSource, '', '', '']),
-  );
-  await sortPromoCodeSheetByActive(sheets, spreadsheetId, sheetTitle);
-
   return newCodes.map(({ code }) => code);
+}
+
+async function materializeLivePromoCodes(sheetTitle, rows) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return [];
+  }
+
+  const { sheets, spreadsheetId } = await ensureSheetsReady();
+  const existingCodes = await getExistingCodes(sheets, spreadsheetId, sheetTitle);
+  const materializedRows = [];
+  const rowsToAppend = [];
+
+  for (const row of rows) {
+    const code = normalizePromoCodeToken(row.code);
+    if (!code) {
+      continue;
+    }
+
+    const existingRow = existingCodes.get(code);
+    if (existingRow) {
+      materializedRows.push({
+        ...row,
+        rowNumber: existingRow.rowNumber,
+      });
+      continue;
+    }
+
+    rowsToAppend.push({
+      ...row,
+      code,
+      addedAt: row.addedAt || formatAddedAt(),
+      source: normalizeSource(row.source, 'validation-cache'),
+      checkedAt: row.checkedAt || formatAddedAt(),
+      redeemStatus: row.validationClassification || row.redeemStatus || 'success',
+    });
+  }
+
+  if (rowsToAppend.length > 0) {
+    const appendedRowNumbers = await appendCodes(
+      sheets,
+      spreadsheetId,
+      sheetTitle,
+      rowsToAppend.map((row) => [
+        row.code,
+        row.description || '',
+        row.addedAt,
+        'false',
+        '',
+        row.source,
+        'TRUE',
+        row.redeemStatus,
+        row.checkedAt,
+        '',
+      ]),
+    );
+
+    materializedRows.push(...rowsToAppend.map((row, index) => ({
+      ...row,
+      rowNumber: appendedRowNumbers[index] || row.rowNumber,
+      active: 'TRUE',
+      postReason: '',
+    })));
+    await sortPromoCodeSheetByActive(sheets, spreadsheetId, sheetTitle);
+  }
+
+  return materializedRows;
 }
 
 export async function ensureDatabaseReady() {
@@ -1762,7 +1936,7 @@ async function getRevalidationPromoCodes(sheetTitle) {
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${sheetTitle}!A2:I`,
+      range: `${sheetTitle}!A2:J`,
     }),
     { label: `Read codes for revalidation from ${sheetTitle}` },
   );
@@ -1780,16 +1954,25 @@ async function getRevalidationPromoCodes(sheetTitle) {
       active: row[6]?.trim() || '',
       redeemStatus: row[7]?.trim() || '',
       checkedAt: row[8]?.trim() || '',
+      postReason: row[9]?.trim() || '',
     }))
-    .filter((row) => (
-      row.code
-      && (
-        String(row.active).toUpperCase() === 'TRUE'
-        || new Set(['', 'unknown', 'cooldown', 'error', 'not_authenticated', 'character_required']).has(
-          String(row.redeemStatus || '').trim().toLowerCase(),
-        )
-      )
-    ));
+    .filter((row) => {
+      if (!row.code) {
+        return false;
+      }
+
+      const normalizedStatus = String(row.redeemStatus || '').trim().toLowerCase();
+      if (
+        isPromoCodeValidationRetryStatus(normalizedStatus)
+        && isPromoCodeValidationCooldownActive(row.checkedAt)
+      ) {
+        return false;
+      }
+
+      return String(row.active).toUpperCase() === 'TRUE'
+        || normalizedStatus === ''
+        || isPromoCodeValidationRetryStatus(normalizedStatus);
+    });
 }
 
 async function getCurrentActivePromoCodes(sheetTitle) {
@@ -1797,7 +1980,7 @@ async function getCurrentActivePromoCodes(sheetTitle) {
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${sheetTitle}!A2:I`,
+      range: `${sheetTitle}!A2:J`,
     }),
     { label: `Read active codes from ${sheetTitle}` },
   );
@@ -1815,6 +1998,7 @@ async function getCurrentActivePromoCodes(sheetTitle) {
       active: row[6]?.trim() || '',
       redeemStatus: row[7]?.trim() || '',
       checkedAt: row[8]?.trim() || '',
+      postReason: row[9]?.trim() || '',
     }))
     .filter((row) => row.code && String(row.active).trim().toUpperCase() === 'TRUE');
 }
@@ -1824,7 +2008,7 @@ async function refreshPromoCodeBooleanFormatting(sheetTitle) {
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${sheetTitle}!A2:I`,
+      range: `${sheetTitle}!A2:J`,
     }),
     { label: `Read rows for boolean formatting in ${sheetTitle}` },
   );
@@ -1901,7 +2085,7 @@ async function cleanupMalformedPromoCodeRows(sheets, spreadsheetId, sheetTitle) 
   const response = await runGoogleRequest(
     () => sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${sheetTitle}!A2:I`,
+      range: `${sheetTitle}!A2:J`,
     }),
     { label: `Read rows for malformed code cleanup in ${sheetTitle}` },
   );
@@ -3599,6 +3783,9 @@ export const GetCodesForRevalidationZZZ = () => getRevalidationPromoCodes(SHEET_
 export const GetCurrentActiveCodesGI = () => getCurrentActivePromoCodes(SHEET_NAMES.Genshin_Impact_Codes);
 export const GetCurrentActiveCodesHSR = () => getCurrentActivePromoCodes(SHEET_NAMES.Honkai_Star_Rail_Codes);
 export const GetCurrentActiveCodesZZZ = () => getCurrentActivePromoCodes(SHEET_NAMES.Zenless_Zone_Zero_Codes);
+export const MaterializeLiveCodeRowsGI = (rows) => materializeLivePromoCodes(SHEET_NAMES.Genshin_Impact_Codes, rows);
+export const MaterializeLiveCodeRowsHSR = (rows) => materializeLivePromoCodes(SHEET_NAMES.Honkai_Star_Rail_Codes, rows);
+export const MaterializeLiveCodeRowsZZZ = (rows) => materializeLivePromoCodes(SHEET_NAMES.Zenless_Zone_Zero_Codes, rows);
 export const MarkCodesSentGI = (rowNumbers) => markPromoCodesSent(SHEET_NAMES.Genshin_Impact_Codes, rowNumbers);
 export const MarkCodesSentHSR = (rowNumbers) => markPromoCodesSent(SHEET_NAMES.Honkai_Star_Rail_Codes, rowNumbers);
 export const MarkCodesSentZZZ = (rowNumbers) => markPromoCodesSent(SHEET_NAMES.Zenless_Zone_Zero_Codes, rowNumbers);
