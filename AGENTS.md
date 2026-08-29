@@ -30,6 +30,37 @@ When debugging an existing problem:
 
 Do not jump directly from a symptom to a speculative fix.
 
+## Planning and change policy
+
+Codex may implement without further approval only when the change is local and
+well understood, touches no more than three source files, does not change
+persistent state or schema, environment or configuration, authentication or
+secrets, scheduler lifecycle, production deployment or PM2, adds no dependency,
+and does not broadly change existing behavior.
+
+Show a brief plan and wait for user approval before changing anything when the
+task involves any of the following:
+
+- more than three source files, refactoring, or an architecture change;
+- Google Sheets schema, other persistent state, migration, or possible data loss;
+- Discord permissions or command registration;
+- scheduler or polling lifecycle;
+- authentication, sessions, cookies, or secrets;
+- a new npm dependency;
+- production configuration or deployment;
+- multiple materially different implementation approaches.
+
+For a normal bug fix, establish and report the diagnosis/root cause first. A
+small, safe patch may follow immediately; otherwise request approval for the
+plan. For a small Discord feature, show a short implementation plan and proceed
+unless an approval condition above applies.
+
+Never run `git commit` or `git push` automatically, and never treat a restart as
+a root-cause fix. Check `git status` before changes and show only the relevant
+diff summary afterward. Do not fix unrelated issues incidentally; report them
+only. Do not reformat or rewrite whole files unnecessarily. Preserve the
+existing style and line endings.
+
 ## Before changing code
 
 For every non-trivial task:
@@ -47,6 +78,10 @@ point it out.
 ## Production safety
 
 This bot may be running under PM2 in production.
+
+Production deployment is allowed only when the user explicitly requests it and
+must follow `.agents/skills/deploy-production/SKILL.md`. Approval of code
+changes, diagnostics, or validation does not authorize deployment.
 
 NEVER do any of the following unless explicitly requested:
 

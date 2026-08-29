@@ -35,6 +35,7 @@ const REDDIT_FEED_HOSTS = [
   'https://www.reddit.com',
 ];
 const REDDIT_USER_AGENT = 'AyakaDiscordBot/1.0 (+public feed parser)';
+const REDDIT_HTTP_TIMEOUT_MS = 30_000;
 const POST_SEND_DELAY_MS = 10_000;
 const HTTP_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const MIN_REDDIT_IMAGE_DIMENSION = 480;
@@ -531,9 +532,79 @@ function getXmlLinkHref(block) {
   return match ? decodeHtmlEntities(match[1]).trim() : '';
 }
 
-function requestBuffer(url, redirectCount = 0, extraHeaders = {}) {
+function assertHttpsTarget(target) {
+  if (target.protocol !== 'https:') {
+    throw new Error(`Unsupported Reddit request protocol: ${target.protocol}`);
+  }
+}
+
+function hasAuthorizationHeader(headers) {
+  return Object.keys(headers).some((name) => name.toLowerCase() === 'authorization');
+}
+
+function runRequestWithDeadline(startRequest, deadlineAt) {
+  const timeoutMs = Math.max(1, deadlineAt - Date.now());
+
   return new Promise((resolve, reject) => {
-    get(url, {
+    let requestHandle = null;
+    let deadlineTimer = null;
+    let settled = false;
+
+    const clearDeadline = () => {
+      if (deadlineTimer) {
+        clearTimeout(deadlineTimer);
+        deadlineTimer = null;
+      }
+    };
+
+    const settle = (callback, value) => {
+      if (settled) {
+        return false;
+      }
+
+      settled = true;
+      clearDeadline();
+      callback(value);
+      return true;
+    };
+
+    const succeed = (value) => settle(resolve, value);
+    const fail = (error) => settle(reject, error);
+
+    try {
+      requestHandle = startRequest({ resolve: succeed, reject: fail });
+      requestHandle.once('error', fail);
+    } catch (error) {
+      fail(error);
+      return;
+    }
+
+    if (settled) {
+      return;
+    }
+
+    deadlineTimer = setTimeout(() => {
+      const error = new Error(`REDDIT_REQUEST_TIMEOUT: Reddit request timed out after ${timeoutMs}ms`);
+      error.code = 'REDDIT_REQUEST_TIMEOUT';
+      if (fail(error)) {
+        requestHandle.destroy(error);
+      }
+    }, timeoutMs);
+    deadlineTimer.unref?.();
+  });
+}
+
+function requestBuffer(
+  url,
+  redirectCount = 0,
+  extraHeaders = {},
+  deadlineAt = Date.now() + REDDIT_HTTP_TIMEOUT_MS,
+) {
+  const target = new URL(url);
+  assertHttpsTarget(target);
+
+  return runRequestWithDeadline(({ resolve, reject }) => {
+    const requestHandle = get(target, {
       headers: {
         'User-Agent': REDDIT_USER_AGENT,
         Accept: 'application/json,application/atom+xml,application/xml,text/xml,text/plain,*/*',
@@ -545,30 +616,69 @@ function requestBuffer(url, redirectCount = 0, extraHeaders = {}) {
     }, (res) => {
       const statusCode = res.statusCode ?? 500;
 
+      res.once('error', reject);
+      res.once('aborted', () => reject(new Error('Reddit response was aborted')));
+      res.once('close', () => {
+        if (!res.complete) {
+          reject(new Error('Reddit response closed before completion'));
+        }
+      });
+
       if (HTTP_REDIRECT_STATUSES.has(statusCode) && res.headers.location) {
         if (redirectCount >= 5) {
+          res.resume();
           reject(new Error('Too many redirects'));
           return;
         }
 
-        const redirectedUrl = new URL(res.headers.location, url).toString();
+        let redirectedTarget;
+        try {
+          redirectedTarget = new URL(res.headers.location, target);
+        } catch {
+          res.resume();
+          reject(new Error('Invalid Reddit redirect location'));
+          return;
+        }
+
+        try {
+          assertHttpsTarget(redirectedTarget);
+        } catch (error) {
+          res.resume();
+          reject(error);
+          return;
+        }
+
+        if (hasAuthorizationHeader(extraHeaders) && redirectedTarget.origin !== target.origin) {
+          res.resume();
+          reject(new Error('Authenticated Reddit redirect changed origin'));
+          return;
+        }
+
         res.resume();
-        resolve(requestBuffer(redirectedUrl, redirectCount + 1, extraHeaders));
+        resolve(requestBuffer(
+          redirectedTarget.toString(),
+          redirectCount + 1,
+          extraHeaders,
+          deadlineAt,
+        ));
+        return;
+      }
+
+      if (statusCode >= 400) {
+        res.resume();
+        reject(new Error(`HTTP ${statusCode} ${res.statusMessage || 'Error'}`));
         return;
       }
 
       const data = [];
       res.on('data', (chunk) => data.push(chunk));
       res.on('end', () => {
-        if (statusCode >= 400) {
-          reject(new Error(`HTTP ${statusCode} ${res.statusMessage || 'Error'}`));
-          return;
-        }
-
         resolve(Buffer.concat(data));
       });
-    }).on('error', reject);
-  });
+    });
+
+    return requestHandle;
+  }, deadlineAt);
 }
 
 async function requestText(url) {
@@ -594,12 +704,18 @@ function hasRedditOAuthCredentials() {
   );
 }
 
-async function requestUrlEncoded(url, payload, headers = {}) {
+async function requestUrlEncoded(
+  url,
+  payload,
+  headers = {},
+  deadlineAt = Date.now() + REDDIT_HTTP_TIMEOUT_MS,
+) {
   const body = String(payload || '');
+  const target = new URL(url);
+  assertHttpsTarget(target);
 
-  return new Promise((resolve, reject) => {
-    const target = new URL(url);
-    const req = request(target, {
+  return runRequestWithDeadline(({ resolve, reject }) => {
+    const requestHandle = request(target, {
       method: 'POST',
       headers: {
         'User-Agent': REDDIT_USER_AGENT,
@@ -610,6 +726,14 @@ async function requestUrlEncoded(url, payload, headers = {}) {
       },
     }, (res) => {
       const chunks = [];
+
+      res.once('error', reject);
+      res.once('aborted', () => reject(new Error('Reddit response was aborted')));
+      res.once('close', () => {
+        if (!res.complete) {
+          reject(new Error('Reddit response closed before completion'));
+        }
+      });
       res.on('data', (chunk) => chunks.push(chunk));
       res.on('end', () => {
         const statusCode = res.statusCode ?? 500;
@@ -624,10 +748,10 @@ async function requestUrlEncoded(url, payload, headers = {}) {
       });
     });
 
-    req.on('error', reject);
-    req.write(body);
-    req.end();
-  });
+    requestHandle.write(body);
+    requestHandle.end();
+    return requestHandle;
+  }, deadlineAt);
 }
 
 async function getRedditAccessToken() {

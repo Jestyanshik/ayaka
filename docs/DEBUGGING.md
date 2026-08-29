@@ -144,7 +144,7 @@ Admin `!sheetscheck` проверяет connectivity, но пишет в реа�
 
 `processing` старше 20 минут сбрасывается при следующем reservation; stale directory lock старше 5 минут удаляется. `failed` retry через 30 минут, `failed_too_large` автоматически больше не повторяется.
 
-В HTTP helper Reddit нет timeout. Если один poll перестал писать и всё время пропускается как in-progress, вероятен зависший request; restart лишь временно сбросит flag и не является исправлением.
+Reddit HTTP helper ограничивает каждый полный request, включая redirects и response body, абсолютным deadline 30 секунд. При timeout искать `REDDIT_REQUEST_TIMEOUT`/`Reddit request timed out`; poll должен завершиться с fetch error, сбросить `pollInProgress` в `finally` и снова запуститься на следующем interval. Если после timeout продолжаются только `Poll skipped because the previous run is still in progress`, проверить другой незавершённый await внутри poll; restart не является доказательством исправления.
 
 ## Redeem-connect
 

@@ -132,7 +132,7 @@ setInterval
 8. обычная ошибка получает retry delay 30 минут; oversized payload пробует text-only fallback и при повторном провале становится `failed_too_large`;
 9. временные файлы удаляются в `finally` внутри send flow.
 
-HTTP-клиент Reddit не задаёт socket/request timeout. Это потенциальная точка зависания отдельного poll; `pollInProgress` останется `true`, пока запрос не завершится.
+Каждый Reddit HTTP-запрос имеет абсолютный deadline 30 секунд, включающий установление соединения, ожидание ответа, чтение body и всю цепочку redirect. При timeout request уничтожается, Promise завершается ошибкой, а `pollInProgress` сбрасывается в `finally`, поэтому следующий цикл может продолжить работу.
 
 ## Promo/redeem система
 
@@ -241,7 +241,7 @@ Daily auto check-in вызывает отдельные HoYoLab sign endpoints. 
 - Google Sheets — центральный источник codes и subscribers. При его недоступности новый code flow, subscriptions и часть account sync не работают; только локальный redeemer fallback продолжает читаться.
 - Python + `requests` обязательны для автоматического discovery. Неудачный spawn пропускает весь code-check cycle для всех игр.
 - Один общий `codeCheckInProgress` означает, что зависший parser/API cycle блокирует все следующие code checks.
-- Reddit и direct HoYoverse Node HTTP calls не имеют явного request timeout.
+- Direct HoYoverse Node HTTP calls не имеют явного request timeout. Reddit requests ограничены абсолютным deadline 30 секунд.
 - `REDEEMER_ENCRYPTION_KEY` обязателен для чтения и записи sessions. Смена/потеря ключа делает сохранённые session blobs нечитаемыми.
 - Redeem-connect допускает только один active request и один server-side Chromium flow на процесс.
 - Web auth sessions находятся только в памяти; restart разлогинивает web UI.
