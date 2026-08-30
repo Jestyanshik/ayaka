@@ -36,6 +36,7 @@ import {
 } from './directRedeem.js';
 
 const REDEEM_STATUS_DELAY_MS = 5000;
+const REVALIDATION_INACTIVE_CLASSIFICATIONS = new Set(['expired', 'invalid', 'unusable', 'max_usage_reached']);
 const VALIDATION_ACCOUNT_NAMES = {
   genshin: ['U****lH'],
   hsr: ['S****gs'],
@@ -237,18 +238,26 @@ function classifyThrownAutoRedeemError(error) {
   return 'unknown_error';
 }
 
-async function executeAutoRedeemAttempt({
+export async function executeAutoRedeemAttempt({
   gameKey,
   gameType,
   account,
   code,
   logPrefix,
   logToFile = () => {},
-}) {
+  freshValidation = false,
+}, {
+  checkAttempt = checkAutoRedeemAttempt,
+  saveAttempt = saveAutoRedeemAttempt,
+  redeemGenshin = redeemGenshinCodeWithCooldownRetry,
+  redeemOther = redeemCodeWithCooldownRetry,
+} = {}) {
   if (accountRequiresReconnect(account)) {
     logToFile(`Skipped auto-redeem: account requires reconnect. code=${code} account=${account.id}`);
     return {
       skipped: true,
+      fromCache: false,
+      requestPerformed: false,
       result: {
         classification: 'reconnect_required',
         retcode: null,
@@ -261,23 +270,27 @@ async function executeAutoRedeemAttempt({
   }
 
   const normalizedCode = normalizeCodeValue(code);
-  const dedupeCheck = await checkAutoRedeemAttempt(gameKey, normalizedCode, account.id);
-  if (dedupeCheck.skip) {
-    const classification = dedupeCheck.entry?.classification || 'unknown';
-    logToFile(
-      `Skipped auto-redeem duplicate: code=${normalizedCode} account=${account.id} classification=${classification}`,
-    );
-    return {
-      skipped: true,
-      result: {
-        classification,
-        retcode: dedupeCheck.entry?.retcode ?? null,
-        sessionVerified: classification !== 'not_authenticated',
+  if (!freshValidation) {
+    const dedupeCheck = await checkAttempt(gameKey, normalizedCode, account.id);
+    if (dedupeCheck.skip) {
+      const classification = dedupeCheck.entry?.classification || 'unknown';
+      logToFile(
+        `Skipped auto-redeem duplicate: code=${normalizedCode} account=${account.id} classification=${classification}`,
+      );
+      return {
+        skipped: true,
+        fromCache: true,
+        requestPerformed: false,
         result: {
-          text: dedupeCheck.entry?.text || '',
+          classification,
+          retcode: dedupeCheck.entry?.retcode ?? null,
+          sessionVerified: classification !== 'not_authenticated',
+          result: {
+            text: dedupeCheck.entry?.text || '',
+          },
         },
-      },
-    };
+      };
+    }
   }
 
   const onStep = (message) => {
@@ -287,14 +300,14 @@ async function executeAutoRedeemAttempt({
   try {
     let result;
     if (gameType === CONSTS.Games.Genshin_Impact) {
-      result = await redeemGenshinCodeWithCooldownRetry({
+      result = await redeemGenshin({
         accountId: account.id,
         code,
         onStep,
         logToFile,
       });
     } else {
-      result = await redeemCodeWithCooldownRetry({
+      result = await redeemOther({
         gameType,
         accountId: account.id,
         code,
@@ -305,38 +318,44 @@ async function executeAutoRedeemAttempt({
     }
 
     const classification = normalizeStatus(result.classification) || 'unknown_error';
-    const status = resolveAutoRedeemAttemptStatus(classification);
-    await saveAutoRedeemAttempt({
-      game: gameKey,
-      code: normalizedCode,
-      originalCode: code,
-      accountId: account.id,
-      classification,
-      retcode: result.retcode ?? null,
-      text: result.result?.text || '',
-      status,
-      retryAfterAt: status === 'retryable'
-        ? buildRetryAfterAt(getRetryDelayMsForClassification(classification))
-        : '',
-    });
+    if (!freshValidation) {
+      const status = resolveAutoRedeemAttemptStatus(classification);
+      await saveAttempt({
+        game: gameKey,
+        code: normalizedCode,
+        originalCode: code,
+        accountId: account.id,
+        classification,
+        retcode: result.retcode ?? null,
+        text: result.result?.text || '',
+        status,
+        retryAfterAt: status === 'retryable'
+          ? buildRetryAfterAt(getRetryDelayMsForClassification(classification))
+          : '',
+      });
+    }
 
     return {
       skipped: false,
+      fromCache: false,
+      requestPerformed: true,
       result,
     };
   } catch (error) {
-    const classification = classifyThrownAutoRedeemError(error);
-    await saveAutoRedeemAttempt({
-      game: gameKey,
-      code: normalizedCode,
-      originalCode: code,
-      accountId: account.id,
-      classification,
-      retcode: null,
-      text: error.message,
-      status: resolveAutoRedeemAttemptStatus(classification),
-      retryAfterAt: buildRetryAfterAt(getRetryDelayMsForClassification(classification)),
-    });
+    if (!freshValidation) {
+      const classification = classifyThrownAutoRedeemError(error);
+      await saveAttempt({
+        game: gameKey,
+        code: normalizedCode,
+        originalCode: code,
+        accountId: account.id,
+        classification,
+        retcode: null,
+        text: error.message,
+        status: resolveAutoRedeemAttemptStatus(classification),
+        retryAfterAt: buildRetryAfterAt(getRetryDelayMsForClassification(classification)),
+      });
+    }
     throw error;
   }
 }
@@ -601,6 +620,7 @@ async function runValidationAttempt({
   code,
   logPrefix,
   logToFile = () => {},
+  freshValidation = false,
 }) {
   const attempt = await executeAutoRedeemAttempt({
     gameKey: getGameKey(gameType),
@@ -609,9 +629,14 @@ async function runValidationAttempt({
     code,
     logToFile,
     logPrefix,
+    freshValidation,
   });
 
-  return attempt.result;
+  return {
+    ...attempt.result,
+    requestPerformed: attempt.requestPerformed === true,
+    cached: attempt.fromCache === true,
+  };
 }
 
 async function findValidationAttempt({
@@ -622,6 +647,7 @@ async function findValidationAttempt({
   resultPrefix,
   failurePrefix,
   logToFile = () => {},
+  freshValidation = false,
 }) {
   let fallbackAttempt = null;
   const attemptedAccountIds = [];
@@ -636,6 +662,7 @@ async function findValidationAttempt({
         code,
         logPrefix,
         logToFile,
+        freshValidation,
       });
       const attempt = { account, result, attemptedAccountIds: [...attemptedAccountIds] };
 
@@ -665,6 +692,8 @@ async function findValidationAttempt({
           result: {
             classification: 'error',
             result: { text: error.message },
+            requestPerformed: false,
+            cached: false,
           },
           attemptedAccountIds: [...attemptedAccountIds],
         };
@@ -818,7 +847,7 @@ async function processGenshinRows(rows, logToFile = () => {}) {
   }
 }
 
-export async function validateGenshinCodeWithPrimaryAccount(code, logToFile = () => {}) {
+export async function validateGenshinCodeWithPrimaryAccount(code, logToFile = () => {}, { freshValidation = false } = {}) {
   const accounts = await getAccountsForGame('genshin');
   if (accounts.length === 0) {
     throw new Error('No configured Genshin redeemer accounts with stored sessions.');
@@ -832,6 +861,7 @@ export async function validateGenshinCodeWithPrimaryAccount(code, logToFile = ()
     resultPrefix: 'Validation result',
     failurePrefix: 'Validation failed',
     logToFile,
+    freshValidation,
   });
   const validationAccount = attempt?.account;
   const validationResult = attempt?.result;
@@ -846,6 +876,8 @@ export async function validateGenshinCodeWithPrimaryAccount(code, logToFile = ()
     classification: validationResult.classification,
     text: validationResult.result?.text || '',
     isLive: isLiveCodeClassification(validationResult.classification),
+    requestPerformed: validationResult.requestPerformed === true,
+    cached: validationResult.cached === true,
   };
 }
 
@@ -1363,14 +1395,20 @@ export async function backfillActiveCodesForEligibleSubscribers(logToFile = () =
   }
 }
 
-export async function revalidateActiveGenshinCodes(logToFile = () => {}) {
-  const activeRows = await GetCodesForRevalidationGI();
+export async function revalidateActiveGenshinCodes(logToFile = () => {}, {
+  getRows = GetCodesForRevalidationGI,
+  getValidationAccount = getPrimaryGenshinValidationAccount,
+  validateCode = validateGenshinCodeWithPrimaryAccount,
+  updateRows = UpdateCodeValidationGI,
+  now = () => new Date(),
+} = {}) {
+  const activeRows = await getRows();
   if (activeRows.length === 0) {
     logToFile('Daily Genshin revalidation skipped: no active codes or codes without status.');
     return;
   }
 
-  const validationAccount = await getPrimaryGenshinValidationAccount();
+  const validationAccount = await getValidationAccount();
   if (!validationAccount) {
     logToFile('Daily Genshin revalidation skipped: no configured accounts with stored sessions.');
     return;
@@ -1381,24 +1419,51 @@ export async function revalidateActiveGenshinCodes(logToFile = () => {}) {
   const updates = [];
   for (const row of activeRows) {
     try {
-      const result = await validateGenshinCodeWithPrimaryAccount(row.code, (message) => {
+      const result = await validateCode(row.code, (message) => {
         logToFile(`Daily revalidation step: code=${row.code} | ${message}`);
-      });
-      const state = mapValidationState(result.classification);
+      }, { freshValidation: true });
+
+      if (result.cached) {
+        logToFile(`Daily revalidation ignored cached result: code=${row.code} classification=${result.classification}.`, 'WARN');
+        continue;
+      }
+
+      if (!result.requestPerformed) {
+        updates.push({
+          rowNumber: row.rowNumber,
+          active: row.active,
+          redeemStatus: row.redeemStatus,
+          checkedAt: row.checkedAt,
+          postReason: buildPostReason('error', result.text || 'Fresh validation did not perform a HoYoVerse request.'),
+        });
+        logToFile(`Daily revalidation failed without a HoYoVerse result: code=${row.code} error=${result.text || 'request_not_performed'}`, 'ERROR');
+        continue;
+      }
+
+      const classification = normalizeStatus(result.classification) || 'unknown';
+      let active = row.active;
+      if (classification === 'success') {
+        active = 'TRUE';
+      } else if (REVALIDATION_INACTIVE_CLASSIFICATIONS.has(classification)) {
+        active = 'FALSE';
+      }
+
       updates.push({
         rowNumber: row.rowNumber,
-        active: state.active,
-        redeemStatus: state.redeemStatus,
-        checkedAt: formatCheckedAt(),
-        postReason: isLiveCodeClassification(result.classification) ? '' : buildPostReason(result.classification, result.text),
+        active,
+        redeemStatus: classification,
+        checkedAt: formatCheckedAt(now()),
+        postReason: classification === 'success'
+          ? ''
+          : buildPostReason(classification === 'already_redeemed' ? 'ambiguous_already_redeemed' : classification, result.text),
       });
       logToFile(`Daily revalidation result: code=${row.code} classification=${result.classification} text=${result.text || '(empty)'}`);
     } catch (error) {
       updates.push({
         rowNumber: row.rowNumber,
         active: row.active,
-        redeemStatus: row.redeemStatus || 'error',
-        checkedAt: formatCheckedAt(),
+        redeemStatus: row.redeemStatus,
+        checkedAt: row.checkedAt,
         postReason: buildPostReason('error', error.message),
       });
       logToFile(`Daily revalidation failed: code=${row.code} error=${error.message}`, 'ERROR');
@@ -1410,7 +1475,7 @@ export async function revalidateActiveGenshinCodes(logToFile = () => {}) {
   }
 
   if (updates.length > 0) {
-    await runSheetSyncSafely('Update daily Genshin revalidation rows', () => UpdateCodeValidationGI(updates), logToFile);
+    await runSheetSyncSafely('Update daily Genshin revalidation rows', () => updateRows(updates), logToFile);
   }
 }
 

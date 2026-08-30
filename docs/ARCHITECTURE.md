@@ -163,6 +163,8 @@ Remote browser sessions и finalize progress живут в памяти. Request
 
 Перед публикацией parser/manual code проходит validation account. Только `success` и `already_redeemed` считаются live. Terminal rejected rows удаляются или помечаются неактивными; transient results сохраняются в `storage/promo-validation-cache.json` для повторной проверки.
 
+Daily Genshin revalidation выполняет fresh request в обход `auto-redeem-attempts.json`, не изменяя этот store. `success` подтверждает `Active=TRUE`; `expired`, `invalid`, `unusable` и `max_usage_reached` дают `FALSE`. Fresh `already_redeemed` считается неоднозначным и сохраняет прежний `Active`. Cached result не обновляет строку, а при ошибке сохраняются прежние `Active`, `Redeem status` и `Checked at`.
+
 После публикации auto-redeem проходит по аккаунтам, подходящим игре и subscriber preferences. `storage/redeemer/auto-redeem-attempts.json` предотвращает повтор terminal attempts и задаёт retry time для временных ошибок. Validation/redeem results синхронизируются обратно в Sheets best effort.
 
 Daily auto check-in вызывает отдельные HoYoLab sign endpoints. Session errors обновляют account status и могут инициировать reconnect DM. Аккаунты обычных пользователей, остававшиеся в reconnect-required состоянии три дня, удаляются startup/daily cleanup; validation accounts и записи без owner/status timestamp не удаляются автоматически.

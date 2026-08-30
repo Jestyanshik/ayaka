@@ -175,7 +175,7 @@ Reddit HTTP helper ограничивает каждый полный request, �
 
 Затем проверить account status в local fallback и `redeemer_accounts`. `reconnect_required`, `not_authenticated` и `session_invalid` исключают account из auto-redeem.
 
-Классификации `success` и `already_redeemed` live/terminal. Invalid/expired/max-usage terminal rejected. Network/API/cooldown результаты retryable с разными delays. Нельзя считать code invalid по одному timeout или validation-account auth failure.
+Для обычного auto-redeem классификации `success` и `already_redeemed` terminal и предотвращают повторную активацию той же парой code/account. Daily Genshin revalidation обходит этот cache: cached result не является fresh validation. Fresh `already_redeemed` неоднозначен для глобального статуса и сохраняет прежний `Active`; invalid/expired/unusable/max-usage отключают код. При cache hit или ошибке `Checked at` не должен изменяться. Network/API/cooldown результаты не доказывают неактивность.
 
 Node `fetch` в direct redeem, profile resolve и auto check-in не имеет явного timeout. Внешний hang может удерживать ежедневную задачу или code processing дольше ожидаемого.
 
